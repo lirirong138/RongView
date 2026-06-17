@@ -9,6 +9,7 @@ A lightweight Windows image viewer inspired by ImageGlass.
 - Zoom in/out, actual size, fit to window, and mouse wheel zoom
 - Click-drag panning
 - Right-click menu in image-only mode for close, save, save as, copy path, fit, rotate, and always-on-top actions
+- Language switching between Simplified Chinese, English, and Traditional Chinese
 - Rotate left/right
 - Save and save as PNG, JPEG, BMP, GIF, TIFF, or WDP
 - Slideshow mode

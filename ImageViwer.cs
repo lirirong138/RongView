@@ -7,6 +7,7 @@ using System.Linq;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
+using System.Windows.Controls.Primitives;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
@@ -54,15 +55,21 @@ namespace ImageViwer
         private readonly RotateTransform rotate = new RotateTransform(0);
         private readonly TranslateTransform translate = new TranslateTransform(0, 0);
         private readonly System.Windows.Threading.DispatcherTimer slideTimer = new System.Windows.Threading.DispatcherTimer();
+        private readonly Dictionary<string, Dictionary<string, string>> languages = new Dictionary<string, Dictionary<string, string>>();
 
         private int currentIndex = -1;
+        private int imageLoadVersion;
+        private string currentLanguage = "zh-CN";
         private string imagePath;
         private BitmapImage bitmap;
+        private int originalPixelWidth;
+        private int originalPixelHeight;
         private double zoom = 1.0;
         private bool fitToWindow = true;
         private bool slideshow;
         private bool isPanning;
         private bool sidebarVisible;
+        private bool fileListPopulated;
         private bool fullscreen;
         private bool imageOnlyMode;
         private bool alwaysOnTop;
@@ -80,11 +87,14 @@ namespace ImageViwer
         private double windowDragTop;
         private HorizontalAlignment previousImageHostHorizontalAlignment;
         private VerticalAlignment previousImageHostVerticalAlignment;
+        private int folderScanVersion;
         private Point panStart;
 
         public MainWindow(string[] args)
         {
             Title = "ImageViwer";
+            TrySetWindowIcon();
+            InitializeLanguages();
             Width = 1180;
             Height = 760;
             MinWidth = 780;
@@ -99,10 +109,133 @@ namespace ImageViwer
             slideTimer.Interval = TimeSpan.FromSeconds(3);
             slideTimer.Tick += (sender, e) => NextImage();
 
-            if (args.Length > 0 && (File.Exists(args[0]) || Directory.Exists(args[0])))
+            if (args.Length > 0)
             {
-                OpenPath(Path.GetFullPath(args[0]));
+                var startupPath = args[0];
+                Loaded += (sender, e) =>
+                {
+                    if (File.Exists(startupPath) || Directory.Exists(startupPath))
+                    {
+                        Dispatcher.BeginInvoke(new Action(() => OpenPath(Path.GetFullPath(startupPath))), DispatcherPriority.Background);
+                    }
+                };
             }
+        }
+
+        private void TrySetWindowIcon()
+        {
+            try
+            {
+                var iconPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "app-icon.ico");
+                if (!File.Exists(iconPath))
+                {
+                    iconPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "..", "app-icon.ico");
+                }
+                if (File.Exists(iconPath))
+                {
+                    Icon = BitmapFrame.Create(new Uri(iconPath, UriKind.Absolute));
+                }
+            }
+            catch
+            {
+            }
+        }
+
+        private void InitializeLanguages()
+        {
+            languages["zh-CN"] = new Dictionary<string, string>
+            {
+                {"ShowImageList", "显示图片列表"}, {"HideImageList", "隐藏图片列表"},
+                {"OpenImage", "打开图片 (Ctrl+O)"}, {"OpenFolder", "打开文件夹 (Ctrl+Shift+O)"},
+                {"PreviousImage", "上一张 (Left)"}, {"NextImage", "下一张 (Right)"},
+                {"FitToWindow", "适应窗口 (Ctrl+0)"}, {"ActualSize", "实际大小 (Ctrl+1)"},
+                {"ZoomOut", "缩小 (-)"}, {"ZoomIn", "放大 (+)"},
+                {"RotateLeft", "左旋 ([)"}, {"RotateRight", "右旋 (])"},
+                {"Save", "保存 (Ctrl+S)"}, {"SaveAs", "另存为 (Ctrl+Shift+S)"},
+                {"Slideshow", "幻灯片 (Space)"}, {"DeleteImage", "删除图片 (Delete)"},
+                {"CopyPath", "复制路径"}, {"Language", "语言"}, {"ImageOnly", "纯图片模式 (B)"},
+                {"AlwaysOnTop", "窗口置顶 (T)"}, {"Fullscreen", "全屏 (F11)"},
+                {"Ready", "准备就绪"}, {"NoFolderLoaded", "尚未打开文件夹"},
+                {"OpenImageToBegin", "打开一张图片开始"}, {"OpenImageTitle", "打开图片"},
+                {"ChooseFolder", "选择图片文件夹"}, {"UnsupportedFormat", "暂不支持这个图片格式。"},
+                {"NoImagesFound", "这个文件夹里没有支持的图片。"}, {"CouldNotOpen", "无法打开图片："},
+                {"SlideshowRunning", "幻灯片播放中"}, {"Saved", "已保存"}, {"SavedAs", "已另存为 "},
+                {"SaveFailed", "保存失败："}, {"SaveAsFailed", "另存为失败："},
+                {"SaveDialogTitle", "图片另存为"}, {"PathCopied", "路径已复制"},
+                {"ExitImageOnly", "退出纯图片模式"}, {"FitContext", "适应窗口"}, {"ActualContext", "实际大小"},
+                {"RotateLeftContext", "左旋"}, {"RotateRightContext", "右旋"}, {"SaveContext", "保存"},
+                {"SaveAsContext", "另存为..."}, {"CopyPathContext", "复制路径"}, {"AlwaysOnTopContext", "窗口置顶"},
+                {"ExitFullscreen", "退出全屏"}, {"Close", "关闭"}, {"ImageOnlyOn", "纯图片模式已开启"},
+                {"ImageOnlyOff", "纯图片模式已关闭"}, {"AlwaysOnTopOn", "已置顶"}, {"AlwaysOnTopOff", "已取消置顶"},
+                {"DeleteConfirm", "删除这张图片？"}, {"DeleteFailed", "删除失败："}, {"NoImages", "没有图片"},
+                {"LanguageChanged", "语言已切换为简体中文"},
+                {"UnsupportedSave", "此格式不能直接保存。请使用另存为并选择 PNG、JPEG、BMP、GIF、TIFF 或 WDP。"}
+            };
+
+            languages["en-US"] = new Dictionary<string, string>
+            {
+                {"ShowImageList", "Show image list"}, {"HideImageList", "Hide image list"},
+                {"OpenImage", "Open image (Ctrl+O)"}, {"OpenFolder", "Open folder (Ctrl+Shift+O)"},
+                {"PreviousImage", "Previous image (Left)"}, {"NextImage", "Next image (Right)"},
+                {"FitToWindow", "Fit to window (Ctrl+0)"}, {"ActualSize", "Actual size (Ctrl+1)"},
+                {"ZoomOut", "Zoom out (-)"}, {"ZoomIn", "Zoom in (+)"},
+                {"RotateLeft", "Rotate left ([)"}, {"RotateRight", "Rotate right (])"},
+                {"Save", "Save (Ctrl+S)"}, {"SaveAs", "Save as (Ctrl+Shift+S)"},
+                {"Slideshow", "Slideshow (Space)"}, {"DeleteImage", "Delete image (Delete)"},
+                {"CopyPath", "Copy path"}, {"Language", "Language"}, {"ImageOnly", "Image-only mode (B)"},
+                {"AlwaysOnTop", "Always on top (T)"}, {"Fullscreen", "Fullscreen (F11)"},
+                {"Ready", "Ready"}, {"NoFolderLoaded", "No folder loaded"},
+                {"OpenImageToBegin", "Open an image to begin"}, {"OpenImageTitle", "Open image"},
+                {"ChooseFolder", "Choose image folder"}, {"UnsupportedFormat", "This image format is not supported yet."},
+                {"NoImagesFound", "No supported images were found in this folder."}, {"CouldNotOpen", "Could not open image:"},
+                {"SlideshowRunning", "Slideshow running"}, {"Saved", "Saved"}, {"SavedAs", "Saved as "},
+                {"SaveFailed", "Save failed:"}, {"SaveAsFailed", "Save as failed:"},
+                {"SaveDialogTitle", "Save image as"}, {"PathCopied", "Path copied"},
+                {"ExitImageOnly", "Exit image-only mode"}, {"FitContext", "Fit to window"}, {"ActualContext", "Actual size"},
+                {"RotateLeftContext", "Rotate left"}, {"RotateRightContext", "Rotate right"}, {"SaveContext", "Save"},
+                {"SaveAsContext", "Save as..."}, {"CopyPathContext", "Copy path"}, {"AlwaysOnTopContext", "Always on top"},
+                {"ExitFullscreen", "Exit fullscreen"}, {"Close", "Close"}, {"ImageOnlyOn", "Image-only mode on"},
+                {"ImageOnlyOff", "Image-only mode off"}, {"AlwaysOnTopOn", "Always on top"}, {"AlwaysOnTopOff", "Always on top off"},
+                {"DeleteConfirm", "Delete this image?"}, {"DeleteFailed", "Delete failed:"}, {"NoImages", "No images"},
+                {"LanguageChanged", "Language changed to English"},
+                {"UnsupportedSave", "This format cannot be saved directly. Use Save As and choose PNG, JPEG, BMP, GIF, TIFF, or WDP."}
+            };
+
+            var zhTw = new Dictionary<string, string>(languages["zh-CN"]);
+            zhTw["ShowImageList"] = "顯示圖片列表"; zhTw["HideImageList"] = "隱藏圖片列表";
+            zhTw["OpenImage"] = "開啟圖片 (Ctrl+O)"; zhTw["OpenFolder"] = "開啟資料夾 (Ctrl+Shift+O)";
+            zhTw["PreviousImage"] = "上一張 (Left)"; zhTw["NextImage"] = "下一張 (Right)";
+            zhTw["FitToWindow"] = "適應視窗 (Ctrl+0)"; zhTw["ActualSize"] = "實際大小 (Ctrl+1)";
+            zhTw["ZoomOut"] = "縮小 (-)"; zhTw["ZoomIn"] = "放大 (+)";
+            zhTw["RotateLeft"] = "左旋 ([)"; zhTw["RotateRight"] = "右旋 (])";
+            zhTw["Save"] = "儲存 (Ctrl+S)"; zhTw["SaveAs"] = "另存新檔 (Ctrl+Shift+S)";
+            zhTw["Slideshow"] = "投影片播放 (Space)"; zhTw["DeleteImage"] = "刪除圖片 (Delete)";
+            zhTw["CopyPath"] = "複製路徑"; zhTw["Language"] = "語言"; zhTw["ImageOnly"] = "純圖片模式 (B)";
+            zhTw["AlwaysOnTop"] = "視窗置頂 (T)"; zhTw["Fullscreen"] = "全螢幕 (F11)";
+            zhTw["Ready"] = "準備就緒"; zhTw["NoFolderLoaded"] = "尚未開啟資料夾";
+            zhTw["OpenImageToBegin"] = "開啟一張圖片開始"; zhTw["OpenImageTitle"] = "開啟圖片";
+            zhTw["ChooseFolder"] = "選擇圖片資料夾"; zhTw["UnsupportedFormat"] = "暫不支援這個圖片格式。";
+            zhTw["NoImagesFound"] = "這個資料夾裡沒有支援的圖片。"; zhTw["CouldNotOpen"] = "無法開啟圖片：";
+            zhTw["SlideshowRunning"] = "投影片播放中"; zhTw["Saved"] = "已儲存"; zhTw["SavedAs"] = "已另存為 ";
+            zhTw["SaveFailed"] = "儲存失敗："; zhTw["SaveAsFailed"] = "另存新檔失敗：";
+            zhTw["SaveDialogTitle"] = "圖片另存新檔"; zhTw["PathCopied"] = "路徑已複製";
+            zhTw["ExitImageOnly"] = "退出純圖片模式"; zhTw["FitContext"] = "適應視窗"; zhTw["ActualContext"] = "實際大小";
+            zhTw["RotateLeftContext"] = "左旋"; zhTw["RotateRightContext"] = "右旋"; zhTw["SaveContext"] = "儲存";
+            zhTw["SaveAsContext"] = "另存新檔..."; zhTw["CopyPathContext"] = "複製路徑"; zhTw["AlwaysOnTopContext"] = "視窗置頂";
+            zhTw["ExitFullscreen"] = "退出全螢幕"; zhTw["Close"] = "關閉"; zhTw["ImageOnlyOn"] = "純圖片模式已開啟";
+            zhTw["ImageOnlyOff"] = "純圖片模式已關閉"; zhTw["AlwaysOnTopOn"] = "已置頂"; zhTw["AlwaysOnTopOff"] = "已取消置頂";
+            zhTw["DeleteConfirm"] = "刪除這張圖片？"; zhTw["DeleteFailed"] = "刪除失敗："; zhTw["NoImages"] = "沒有圖片";
+            zhTw["LanguageChanged"] = "語言已切換為繁體中文";
+            zhTw["UnsupportedSave"] = "此格式不能直接儲存。請使用另存新檔並選擇 PNG、JPEG、BMP、GIF、TIFF 或 WDP。";
+            languages["zh-TW"] = zhTw;
+        }
+
+        private string T(string key)
+        {
+            Dictionary<string, string> table;
+            if (languages.TryGetValue(currentLanguage, out table) && table.ContainsKey(key)) return table[key];
+            if (languages.TryGetValue("en-US", out table) && table.ContainsKey(key)) return table[key];
+            return key;
         }
 
         private void BuildUi()
@@ -120,34 +253,35 @@ namespace ImageViwer
             var leftTools = new StackPanel { Orientation = Orientation.Horizontal };
             toolbarGrid.Children.Add(leftTools);
 
-            sidebarToggleButton = AddIconButton(leftTools, "\uE8A5", "Show image list", (s, e) => ToggleSidebar());
-            AddIconButton(leftTools, "\uE8E5", "Open image (Ctrl+O)", (s, e) => ChooseImage());
-            AddIconButton(leftTools, "\uED43", "Open folder (Ctrl+Shift+O)", (s, e) => ChooseFolder());
-            AddIconButton(leftTools, "\uE72B", "Previous image (Left)", (s, e) => PreviousImage());
-            AddIconButton(leftTools, "\uE72A", "Next image (Right)", (s, e) => NextImage());
-            AddIconButton(leftTools, "\uE740", "Fit to window (Ctrl+0)", (s, e) => FitImage());
-            AddTextButton(leftTools, "1:1", "Actual size (Ctrl+1)", (s, e) => ActualSize());
-            AddIconButton(leftTools, "\uE71F", "Zoom out (-)", (s, e) => SetZoom(zoom / 1.15));
-            AddIconButton(leftTools, "\uE710", "Zoom in (+)", (s, e) => SetZoom(zoom * 1.15));
-            AddIconButton(leftTools, "\uE7AD", "Rotate left ([)", (s, e) => RotateLeft());
-            AddIconButton(leftTools, "\uE7AD", "Rotate right (])", (s, e) => RotateRight(), 180);
-            AddIconButton(leftTools, "\uE74E", "Save (Ctrl+S)", (s, e) => SaveCurrent());
-            AddIconButton(leftTools, "\uE792", "Save as (Ctrl+Shift+S)", (s, e) => SaveAs());
-            AddIconButton(leftTools, "\uE768", "Slideshow (Space)", (s, e) => ToggleSlideshow());
-            AddIconButton(leftTools, "\uE74D", "Delete image (Delete)", (s, e) => DeleteCurrent());
+            sidebarToggleButton = AddIconButton(leftTools, "\uE8A5", T("ShowImageList"), (s, e) => ToggleSidebar());
+            AddIconButton(leftTools, "\uE8E5", T("OpenImage"), (s, e) => ChooseImage());
+            AddIconButton(leftTools, "\uED43", T("OpenFolder"), (s, e) => ChooseFolder());
+            AddIconButton(leftTools, "\uE72B", T("PreviousImage"), (s, e) => PreviousImage());
+            AddIconButton(leftTools, "\uE72A", T("NextImage"), (s, e) => NextImage());
+            AddIconButton(leftTools, "\uE740", T("FitToWindow"), (s, e) => FitImage());
+            AddTextButton(leftTools, "1:1", T("ActualSize"), (s, e) => ActualSize());
+            AddIconButton(leftTools, "\uE71F", T("ZoomOut"), (s, e) => SetZoom(zoom / 1.15));
+            AddIconButton(leftTools, "\uE710", T("ZoomIn"), (s, e) => SetZoom(zoom * 1.15));
+            AddIconButton(leftTools, "\uE7AD", T("RotateLeft"), (s, e) => RotateLeft());
+            AddIconButton(leftTools, "\uE7AD", T("RotateRight"), (s, e) => RotateRight(), 180);
+            AddIconButton(leftTools, "\uE74E", T("Save"), (s, e) => SaveCurrent());
+            AddIconButton(leftTools, "\uE792", T("SaveAs"), (s, e) => SaveAs());
+            AddIconButton(leftTools, "\uE768", T("Slideshow"), (s, e) => ToggleSlideshow());
+            AddIconButton(leftTools, "\uE74D", T("DeleteImage"), (s, e) => DeleteCurrent());
 
             var rightTools = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
             toolbarGrid.Children.Add(rightTools);
-            AddIconButton(rightTools, "\uE8C8", "Copy path", (s, e) => CopyPath());
-            AddIconButton(rightTools, "\uE73F", "Image-only mode (B)", (s, e) => ToggleImageOnlyMode());
-            AddIconButton(rightTools, "\uE718", "Always on top (T)", (s, e) => ToggleAlwaysOnTop());
-            AddIconButton(rightTools, "\uE740", "Fullscreen (F11)", (s, e) => ToggleFullScreen());
+            AddIconButton(rightTools, "\uE8C8", T("CopyPath"), (s, e) => CopyPath());
+            AddTextButton(rightTools, "Lang", T("Language"), (s, e) => ShowLanguageMenu());
+            AddIconButton(rightTools, "\uE73F", T("ImageOnly"), (s, e) => ToggleImageOnlyMode());
+            AddIconButton(rightTools, "\uE718", T("AlwaysOnTop"), (s, e) => ToggleAlwaysOnTop());
+            AddIconButton(rightTools, "\uE740", T("Fullscreen"), (s, e) => ToggleFullScreen());
 
             statusBorder.Background = Brush("#20242D");
             statusBorder.Padding = new Thickness(10, 6, 10, 6);
             DockPanel.SetDock(statusBorder, Dock.Bottom);
             rootPanel.Children.Add(statusBorder);
-            statusText.Text = "Ready";
+            statusText.Text = T("Ready");
             statusText.Foreground = Brush("#DDE5F4");
             statusText.FontFamily = new FontFamily("Segoe UI");
             statusBorder.Child = statusText;
@@ -167,13 +301,13 @@ namespace ImageViwer
             var sideDock = new DockPanel();
             sidebar.Child = sideDock;
 
-            ConfigureText(folderText, "No folder loaded", "#8D98AB");
+            ConfigureText(folderText, T("NoFolderLoaded"), "#8D98AB");
             folderText.Padding = new Thickness(12, 12, 12, 8);
             folderText.TextTrimming = TextTrimming.CharacterEllipsis;
             DockPanel.SetDock(folderText, Dock.Top);
             sideDock.Children.Add(folderText);
 
-            ConfigureText(infoText, "Open an image to begin", "#8D98AB");
+            ConfigureText(infoText, T("OpenImageToBegin"), "#8D98AB");
             infoText.Padding = new Thickness(12);
             infoText.LineHeight = 21;
             DockPanel.SetDock(infoText, Dock.Bottom);
@@ -190,6 +324,7 @@ namespace ImageViwer
             viewer.Background = Brush("#111318");
             viewer.HorizontalScrollBarVisibility = ScrollBarVisibility.Auto;
             viewer.VerticalScrollBarVisibility = ScrollBarVisibility.Auto;
+            ApplyModernScrollBarStyle(viewer);
             Grid.SetColumn(viewer, 1);
             mainGrid.Children.Add(viewer);
 
@@ -364,11 +499,51 @@ namespace ImageViwer
             sidebarColumn.Width = sidebarVisible ? new GridLength(260) : new GridLength(0);
             if (sidebarToggleButton != null)
             {
-                sidebarToggleButton.ToolTip = sidebarVisible ? "Hide image list" : "Show image list";
+                sidebarToggleButton.ToolTip = sidebarVisible ? T("HideImageList") : T("ShowImageList");
+            }
+            if (sidebarVisible)
+            {
+                PopulateFileList();
             }
             if (fitToWindow)
             {
                 FitImage();
+            }
+        }
+
+        private void ShowLanguageMenu()
+        {
+            var menu = new ContextMenu();
+            AddLanguageMenuItem(menu, "简体中文", "zh-CN");
+            AddLanguageMenuItem(menu, "English", "en-US");
+            AddLanguageMenuItem(menu, "繁體中文", "zh-TW");
+            menu.PlacementTarget = this;
+            menu.IsOpen = true;
+        }
+
+        private void AddLanguageMenuItem(ContextMenu menu, string label, string language)
+        {
+            var item = new MenuItem { Header = label, IsCheckable = true, IsChecked = currentLanguage == language };
+            item.Click += (s, e) => SetLanguage(language);
+            menu.Items.Add(item);
+        }
+
+        private void SetLanguage(string language)
+        {
+            if (!languages.ContainsKey(language)) return;
+            currentLanguage = language;
+            statusText.Text = T("LanguageChanged");
+            if (folderText.Text == "No folder loaded" || folderText.Text == "尚未打开文件夹" || folderText.Text == "尚未開啟資料夾")
+            {
+                folderText.Text = T("NoFolderLoaded");
+            }
+            if (infoText.Text == "Open an image to begin" || infoText.Text == "打开一张图片开始" || infoText.Text == "開啟一張圖片開始")
+            {
+                infoText.Text = T("OpenImageToBegin");
+            }
+            if (sidebarToggleButton != null)
+            {
+                sidebarToggleButton.ToolTip = sidebarVisible ? T("HideImageList") : T("ShowImageList");
             }
         }
 
@@ -388,6 +563,26 @@ namespace ImageViwer
             textBlock.FontFamily = new FontFamily("Segoe UI");
         }
 
+        private void ApplyModernScrollBarStyle(FrameworkElement owner)
+        {
+            var scrollBarStyle = new Style(typeof(ScrollBar));
+            scrollBarStyle.Setters.Add(new Setter(ScrollBar.WidthProperty, 8.0));
+            scrollBarStyle.Setters.Add(new Setter(ScrollBar.HeightProperty, 8.0));
+            scrollBarStyle.Setters.Add(new Setter(ScrollBar.OpacityProperty, 0.58));
+            scrollBarStyle.Setters.Add(new Setter(ScrollBar.BackgroundProperty, Brushes.Transparent));
+            scrollBarStyle.Setters.Add(new Setter(ScrollBar.BorderThicknessProperty, new Thickness(0)));
+            scrollBarStyle.Setters.Add(new Setter(ScrollBar.ForegroundProperty, Brush("#DDE5F4")));
+
+            var thumbStyle = new Style(typeof(Thumb));
+            thumbStyle.Setters.Add(new Setter(Thumb.BackgroundProperty, Brush("#88DDE5F4")));
+            thumbStyle.Setters.Add(new Setter(Thumb.BorderBrushProperty, Brushes.Transparent));
+            thumbStyle.Setters.Add(new Setter(Thumb.BorderThicknessProperty, new Thickness(0)));
+            thumbStyle.Setters.Add(new Setter(Thumb.OpacityProperty, 0.72));
+
+            owner.Resources[typeof(ScrollBar)] = scrollBarStyle;
+            owner.Resources[typeof(Thumb)] = thumbStyle;
+        }
+
         private Brush Brush(string hex)
         {
             return (Brush)new BrushConverter().ConvertFromString(hex);
@@ -398,11 +593,23 @@ namespace ImageViwer
             return SupportedExtensions.Contains(Path.GetExtension(path));
         }
 
+        private int GetInitialDecodeSize(string path)
+        {
+            var extension = Path.GetExtension(path).ToLowerInvariant();
+            if (extension == ".gif" || extension == ".ico") return 0;
+
+            var width = GetViewerWidth();
+            var height = GetViewerHeight();
+            var longest = Math.Max(width, height);
+            if (longest < 1) longest = Math.Max(ActualWidth, ActualHeight);
+            return (int)Math.Min(Math.Max(longest * 2, 1200), 4096);
+        }
+
         private void ChooseImage()
         {
             var dialog = new Forms.OpenFileDialog
             {
-                Title = "Open image",
+                Title = T("OpenImageTitle"),
                 Filter = "Image files|*.jpg;*.jpeg;*.png;*.gif;*.bmp;*.webp;*.tif;*.tiff;*.ico;*.heic;*.heif;*.avif;*.raw;*.dng;*.cr2;*.cr3;*.nef;*.arw;*.orf;*.rw2|All files|*.*"
             };
             if (dialog.ShowDialog() == Forms.DialogResult.OK)
@@ -413,7 +620,7 @@ namespace ImageViwer
 
         private void ChooseFolder()
         {
-            var dialog = new Forms.FolderBrowserDialog { Description = "Choose image folder" };
+            var dialog = new Forms.FolderBrowserDialog { Description = T("ChooseFolder") };
             if (dialog.ShowDialog() == Forms.DialogResult.OK)
             {
                 LoadFolder(dialog.SelectedPath, null);
@@ -430,7 +637,7 @@ namespace ImageViwer
 
             if (!IsImageFile(path))
             {
-                MessageBox.Show("This image format is not supported yet.", "ImageViwer");
+                MessageBox.Show(T("UnsupportedFormat"), "ImageViwer");
                 return;
             }
 
@@ -439,6 +646,18 @@ namespace ImageViwer
 
         private void LoadFolder(string folder, string selectedPath)
         {
+            if (!string.IsNullOrEmpty(selectedPath) && File.Exists(selectedPath))
+            {
+                folderText.Text = folder;
+                files.Clear();
+                files.Add(selectedPath);
+                fileListPopulated = false;
+                fileList.Items.Clear();
+                ShowImage(0);
+                StartBackgroundFolderScan(folder, selectedPath);
+                return;
+            }
+
             var items = Directory.EnumerateFiles(folder)
                 .Where(IsImageFile)
                 .OrderBy(Path.GetFileName, StringComparer.OrdinalIgnoreCase)
@@ -446,16 +665,20 @@ namespace ImageViwer
 
             if (items.Count == 0)
             {
-                MessageBox.Show("No supported images were found in this folder.", "ImageViwer");
+                MessageBox.Show(T("NoImagesFound"), "ImageViwer");
                 return;
             }
 
             files.Clear();
             files.AddRange(items);
-            fileList.Items.Clear();
-            foreach (var item in files)
+            fileListPopulated = false;
+            if (sidebarVisible)
             {
-                fileList.Items.Add(Path.GetFileName(item));
+                PopulateFileList();
+            }
+            else
+            {
+                fileList.Items.Clear();
             }
 
             folderText.Text = folder;
@@ -463,56 +686,214 @@ namespace ImageViwer
             ShowImage(index >= 0 ? index : 0);
         }
 
+        private void StartBackgroundFolderScan(string folder, string selectedPath)
+        {
+            var version = ++folderScanVersion;
+            System.Threading.ThreadPool.QueueUserWorkItem(_ =>
+            {
+                List<string> items;
+                try
+                {
+                    items = Directory.EnumerateFiles(folder)
+                        .Where(IsImageFile)
+                        .OrderBy(Path.GetFileName, StringComparer.OrdinalIgnoreCase)
+                        .ToList();
+                }
+                catch
+                {
+                    return;
+                }
+
+                Dispatcher.BeginInvoke(new Action(() =>
+                {
+                    if (version != folderScanVersion || items.Count == 0) return;
+                    var currentPath = imagePath;
+                    var index = items.FindIndex(x => string.Equals(x, currentPath, StringComparison.OrdinalIgnoreCase));
+                    if (index < 0) index = items.FindIndex(x => string.Equals(x, selectedPath, StringComparison.OrdinalIgnoreCase));
+                    if (index < 0) index = 0;
+
+                    files.Clear();
+                    files.AddRange(items);
+                    currentIndex = index;
+                    fileListPopulated = false;
+                    if (sidebarVisible)
+                    {
+                        PopulateFileList();
+                    }
+                    else
+                    {
+                        fileList.Items.Clear();
+                    }
+                    UpdateInfoText(currentPath);
+                }), DispatcherPriority.Background);
+            });
+        }
+
+        private void PopulateFileList()
+        {
+            if (fileListPopulated) return;
+
+            fileList.BeginInit();
+            try
+            {
+                fileList.Items.Clear();
+                foreach (var item in files)
+                {
+                    fileList.Items.Add(Path.GetFileName(item));
+                }
+                fileListPopulated = true;
+                if (currentIndex >= 0 && currentIndex < fileList.Items.Count)
+                {
+                    fileList.SelectedIndex = currentIndex;
+                    fileList.ScrollIntoView(fileList.Items[currentIndex]);
+                }
+            }
+            finally
+            {
+                fileList.EndInit();
+            }
+        }
+
         private void ShowImage(int index)
         {
             if (files.Count == 0 || index < 0 || index >= files.Count) return;
 
             var path = files[index];
-            try
-            {
-                using (var stream = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
-                {
-                    var loaded = new BitmapImage();
-                    loaded.BeginInit();
-                    loaded.CacheOption = BitmapCacheOption.OnLoad;
-                    loaded.StreamSource = stream;
-                    loaded.EndInit();
-                    loaded.Freeze();
-                    bitmap = loaded;
-                }
-            }
-            catch (Exception ex)
-            {
-                MessageBox.Show("Could not open image:\n" + path + "\n\n" + ex.Message, "ImageViwer");
-                return;
-            }
-
+            var loadVersion = ++imageLoadVersion;
             currentIndex = index;
             imagePath = path;
             fitToWindow = true;
             rotate.Angle = 0;
             translate.X = 0;
             translate.Y = 0;
-            image.Source = bitmap;
             Title = Path.GetFileName(path) + " - ImageViwer";
 
-            fileList.SelectedIndex = index;
-            fileList.ScrollIntoView(fileList.Items[index]);
+            if (fileListPopulated && index < fileList.Items.Count)
+            {
+                fileList.SelectedIndex = index;
+                if (sidebarVisible)
+                {
+                    fileList.ScrollIntoView(fileList.Items[index]);
+                }
+            }
 
             var fileInfo = new FileInfo(path);
+            originalPixelWidth = 0;
+            originalPixelHeight = 0;
+            infoText.Text = string.Format("{0} / {1}\n...\n{2}", index + 1, files.Count, FormatBytes(fileInfo.Length));
+            statusText.Text = Path.GetFileName(path);
+            FocusMainWindow();
+
+            var initialDecodeSize = GetInitialDecodeSize(path);
+            System.Threading.ThreadPool.QueueUserWorkItem(_ =>
+            {
+                BitmapImage loaded;
+                try
+                {
+                    using (var stream = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+                    {
+                        loaded = new BitmapImage();
+                        loaded.BeginInit();
+                        loaded.CacheOption = BitmapCacheOption.OnLoad;
+                        loaded.CreateOptions = BitmapCreateOptions.IgnoreColorProfile;
+                        if (initialDecodeSize > 0)
+                        {
+                            loaded.DecodePixelWidth = initialDecodeSize;
+                        }
+                        loaded.StreamSource = stream;
+                        loaded.EndInit();
+                        loaded.Freeze();
+                    }
+                }
+                catch (Exception ex)
+                {
+                    Dispatcher.BeginInvoke(new Action(() =>
+                    {
+                        if (loadVersion == imageLoadVersion)
+                        {
+                            MessageBox.Show(T("CouldNotOpen") + "\n" + path + "\n\n" + ex.Message, "ImageViwer");
+                        }
+                    }), DispatcherPriority.Background);
+                    return;
+                }
+
+                Dispatcher.BeginInvoke(new Action(() =>
+                {
+                    if (loadVersion != imageLoadVersion || !string.Equals(imagePath, path, StringComparison.OrdinalIgnoreCase)) return;
+                    bitmap = loaded;
+                    originalPixelWidth = bitmap.PixelWidth;
+                    originalPixelHeight = bitmap.PixelHeight;
+                    image.Source = bitmap;
+                    UpdateInfoText(path, fileInfo.Length);
+                    BeginLoadOriginalImageSize(path, fileInfo.Length);
+                    if (imageOnlyMode) FitImageOnlyWindow(); else FitImage();
+                }), DispatcherPriority.Background);
+            });
+        }
+
+        private void UpdateInfoText(string path)
+        {
+            if (string.IsNullOrEmpty(path) || !File.Exists(path)) return;
+            UpdateInfoText(path, new FileInfo(path).Length);
+        }
+
+        private void UpdateInfoText(string path, long fileLength)
+        {
             infoText.Text = string.Format(
                 "{0} / {1}\n{2} x {3}px\n{4}",
-                index + 1,
+                currentIndex + 1,
                 files.Count,
-                bitmap.PixelWidth,
-                bitmap.PixelHeight,
-                FormatBytes(fileInfo.Length));
+                originalPixelWidth,
+                originalPixelHeight,
+                FormatBytes(fileLength));
+        }
 
-            Dispatcher.BeginInvoke(new Action(() =>
+        private void SetOriginalImageSize(string path)
+        {
+            originalPixelWidth = bitmap == null ? 0 : bitmap.PixelWidth;
+            originalPixelHeight = bitmap == null ? 0 : bitmap.PixelHeight;
+            try
             {
-                if (imageOnlyMode) FitImageOnlyWindow(); else FitImage();
-            }), DispatcherPriority.Loaded);
-            FocusMainWindow();
+                using (var stream = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+                {
+                    var frame = BitmapFrame.Create(stream, BitmapCreateOptions.DelayCreation, BitmapCacheOption.None);
+                    originalPixelWidth = frame.PixelWidth;
+                    originalPixelHeight = frame.PixelHeight;
+                }
+            }
+            catch
+            {
+            }
+        }
+
+        private void BeginLoadOriginalImageSize(string path, long fileLength)
+        {
+            System.Threading.ThreadPool.QueueUserWorkItem(_ =>
+            {
+                int width = originalPixelWidth;
+                int height = originalPixelHeight;
+                try
+                {
+                    using (var stream = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+                    {
+                        var frame = BitmapFrame.Create(stream, BitmapCreateOptions.DelayCreation, BitmapCacheOption.None);
+                        width = frame.PixelWidth;
+                        height = frame.PixelHeight;
+                    }
+                }
+                catch
+                {
+                    return;
+                }
+
+                Dispatcher.BeginInvoke(new Action(() =>
+                {
+                    if (!string.Equals(imagePath, path, StringComparison.OrdinalIgnoreCase)) return;
+                    originalPixelWidth = width;
+                    originalPixelHeight = height;
+                    UpdateInfoText(path, fileLength);
+                }), DispatcherPriority.Background);
+            });
         }
 
         private void FitImage()
@@ -555,10 +936,16 @@ namespace ImageViwer
             if (bitmap == null) return;
             fitToWindow = false;
             zoom = Math.Max(0.05, Math.Min(value, 12.0));
+            translate.X = 0;
+            translate.Y = 0;
             RefreshTransform();
             if (imageOnlyMode)
             {
                 ResizeImageOnlyWindow(false);
+            }
+            else
+            {
+                CenterImage();
             }
         }
 
@@ -651,7 +1038,7 @@ namespace ImageViwer
             slideshow = !slideshow;
             if (slideshow)
             {
-                statusText.Text = "Slideshow running";
+                statusText.Text = T("SlideshowRunning");
                 slideTimer.Start();
             }
             else
@@ -668,7 +1055,7 @@ namespace ImageViwer
             try
             {
                 SaveBitmapToPath(imagePath);
-                statusText.Text = "Saved";
+                statusText.Text = T("Saved");
             }
             catch (NotSupportedException)
             {
@@ -676,7 +1063,7 @@ namespace ImageViwer
             }
             catch (Exception ex)
             {
-                MessageBox.Show("Save failed:\n" + ex.Message, "ImageViwer", MessageBoxButton.OK, MessageBoxImage.Error);
+                MessageBox.Show(T("SaveFailed") + "\n" + ex.Message, "ImageViwer", MessageBoxButton.OK, MessageBoxImage.Error);
             }
         }
 
@@ -686,7 +1073,7 @@ namespace ImageViwer
 
             var dialog = new Forms.SaveFileDialog
             {
-                Title = "Save image as",
+                Title = T("SaveDialogTitle"),
                 FileName = string.IsNullOrEmpty(imagePath) ? "image" : Path.GetFileNameWithoutExtension(imagePath),
                 Filter = "PNG image|*.png|JPEG image|*.jpg|Bitmap image|*.bmp|GIF image|*.gif|TIFF image|*.tif|Windows Media Photo|*.wdp"
             };
@@ -707,11 +1094,11 @@ namespace ImageViwer
             try
             {
                 SaveBitmapToPath(dialog.FileName);
-                statusText.Text = "Saved as " + Path.GetFileName(dialog.FileName);
+                statusText.Text = T("SavedAs") + Path.GetFileName(dialog.FileName);
             }
             catch (Exception ex)
             {
-                MessageBox.Show("Save as failed:\n" + ex.Message, "ImageViwer", MessageBoxButton.OK, MessageBoxImage.Error);
+                MessageBox.Show(T("SaveAsFailed") + "\n" + ex.Message, "ImageViwer", MessageBoxButton.OK, MessageBoxImage.Error);
             }
         }
 
@@ -737,7 +1124,7 @@ namespace ImageViwer
 
         private BitmapSource GetBitmapForSave()
         {
-            BitmapSource source = bitmap;
+            BitmapSource source = LoadFullBitmapForSave();
             var normalizedAngle = ((int)rotate.Angle % 360 + 360) % 360;
             if (normalizedAngle == 0) return source;
 
@@ -745,6 +1132,22 @@ namespace ImageViwer
             var transformed = new TransformedBitmap(source, transform);
             transformed.Freeze();
             return transformed;
+        }
+
+        private BitmapSource LoadFullBitmapForSave()
+        {
+            if (string.IsNullOrEmpty(imagePath) || !File.Exists(imagePath)) return bitmap;
+
+            using (var stream = File.Open(imagePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+            {
+                var loaded = new BitmapImage();
+                loaded.BeginInit();
+                loaded.CacheOption = BitmapCacheOption.OnLoad;
+                loaded.StreamSource = stream;
+                loaded.EndInit();
+                loaded.Freeze();
+                return loaded;
+            }
         }
 
         private BitmapEncoder CreateEncoder(string targetPath)
@@ -772,7 +1175,7 @@ namespace ImageViwer
                 case ".hdp":
                     return new WmpBitmapEncoder();
                 default:
-                    throw new NotSupportedException("This format cannot be saved directly. Use Save As and choose PNG, JPEG, BMP, GIF, TIFF, or WDP.");
+                    throw new NotSupportedException(T("UnsupportedSave"));
             }
         }
 
@@ -780,7 +1183,7 @@ namespace ImageViwer
         {
             if (string.IsNullOrEmpty(imagePath)) return;
             Clipboard.SetText(imagePath);
-            statusText.Text = "Path copied";
+            statusText.Text = T("PathCopied");
         }
 
         private void ShowImageContextMenu()
@@ -789,29 +1192,35 @@ namespace ImageViwer
 
             if (imageOnlyMode)
             {
-                AddMenuItem(menu, "Exit image-only mode", (s, e) => ToggleImageOnlyMode());
+                AddMenuItem(menu, T("ExitImageOnly"), (s, e) => ToggleImageOnlyMode());
                 menu.Items.Add(new Separator());
             }
 
-            AddMenuItem(menu, "Previous image", (s, e) => PreviousImage());
-            AddMenuItem(menu, "Next image", (s, e) => NextImage());
+            AddMenuItem(menu, T("PreviousImage"), (s, e) => PreviousImage());
+            AddMenuItem(menu, T("NextImage"), (s, e) => NextImage());
             menu.Items.Add(new Separator());
-            AddMenuItem(menu, "Fit to window", (s, e) => FitImage());
-            AddMenuItem(menu, "Actual size", (s, e) => ActualSize());
-            AddMenuItem(menu, "Rotate left", (s, e) => RotateLeft());
-            AddMenuItem(menu, "Rotate right", (s, e) => RotateRight());
+            AddMenuItem(menu, T("FitContext"), (s, e) => FitImage());
+            AddMenuItem(menu, T("ActualContext"), (s, e) => ActualSize());
+            AddMenuItem(menu, T("RotateLeftContext"), (s, e) => RotateLeft());
+            AddMenuItem(menu, T("RotateRightContext"), (s, e) => RotateRight());
             menu.Items.Add(new Separator());
-            AddMenuItem(menu, "Save", (s, e) => SaveCurrent());
-            AddMenuItem(menu, "Save as...", (s, e) => SaveAs());
-            AddMenuItem(menu, "Copy path", (s, e) => CopyPath());
+            AddMenuItem(menu, T("SaveContext"), (s, e) => SaveCurrent());
+            AddMenuItem(menu, T("SaveAsContext"), (s, e) => SaveAs());
+            AddMenuItem(menu, T("CopyPathContext"), (s, e) => CopyPath());
+            menu.Items.Add(new Separator());
+            var languageItem = new MenuItem { Header = T("Language") };
+            AddLanguageSubMenuItem(languageItem, "简体中文", "zh-CN");
+            AddLanguageSubMenuItem(languageItem, "English", "en-US");
+            AddLanguageSubMenuItem(languageItem, "繁體中文", "zh-TW");
+            menu.Items.Add(languageItem);
             menu.Items.Add(new Separator());
 
-            var topItem = AddMenuItem(menu, "Always on top", (s, e) => ToggleAlwaysOnTop());
+            var topItem = AddMenuItem(menu, T("AlwaysOnTopContext"), (s, e) => ToggleAlwaysOnTop());
             topItem.IsCheckable = true;
             topItem.IsChecked = alwaysOnTop;
-            AddMenuItem(menu, fullscreen ? "Exit fullscreen" : "Fullscreen", (s, e) => ToggleFullScreen());
+            AddMenuItem(menu, fullscreen ? T("ExitFullscreen") : T("Fullscreen"), (s, e) => ToggleFullScreen());
             menu.Items.Add(new Separator());
-            AddMenuItem(menu, "Close", (s, e) => Close());
+            AddMenuItem(menu, T("Close"), (s, e) => Close());
 
             menu.PlacementTarget = image;
             menu.IsOpen = true;
@@ -823,6 +1232,13 @@ namespace ImageViwer
             item.Click += handler;
             menu.Items.Add(item);
             return item;
+        }
+
+        private void AddLanguageSubMenuItem(MenuItem parent, string label, string language)
+        {
+            var item = new MenuItem { Header = label, IsCheckable = true, IsChecked = currentLanguage == language };
+            item.Click += (s, e) => SetLanguage(language);
+            parent.Items.Add(item);
         }
 
         private void ToggleFullScreen()
@@ -878,7 +1294,7 @@ namespace ImageViwer
                 MinHeight = 1;
                 Background = Brushes.Transparent;
                 FitImageOnlyWindow();
-                statusText.Text = "Image-only mode on";
+                statusText.Text = T("ImageOnlyOn");
             }
             else
             {
@@ -892,7 +1308,7 @@ namespace ImageViwer
                 MinHeight = previousMinHeight;
                 WindowState = previousWindowState;
                 Background = Brush("#111318");
-                statusText.Text = "Image-only mode off";
+                statusText.Text = T("ImageOnlyOff");
             }
             if (imageOnlyMode)
             {
@@ -953,14 +1369,14 @@ namespace ImageViwer
         {
             alwaysOnTop = !alwaysOnTop;
             Topmost = alwaysOnTop || fullscreen;
-            statusText.Text = alwaysOnTop ? "Always on top" : "Always on top off";
+            statusText.Text = alwaysOnTop ? T("AlwaysOnTopOn") : T("AlwaysOnTopOff");
         }
 
         private void DeleteCurrent()
         {
             if (string.IsNullOrEmpty(imagePath)) return;
 
-            var result = MessageBox.Show("Delete this image?\n\n" + Path.GetFileName(imagePath), "ImageViwer", MessageBoxButton.YesNo, MessageBoxImage.Warning);
+            var result = MessageBox.Show(T("DeleteConfirm") + "\n\n" + Path.GetFileName(imagePath), "ImageViwer", MessageBoxButton.YesNo, MessageBoxImage.Warning);
             if (result != MessageBoxResult.Yes) return;
 
             try
@@ -969,7 +1385,7 @@ namespace ImageViwer
             }
             catch (Exception ex)
             {
-                MessageBox.Show("Delete failed:\n" + ex.Message, "ImageViwer");
+                MessageBox.Show(T("DeleteFailed") + "\n" + ex.Message, "ImageViwer");
                 return;
             }
 
@@ -986,8 +1402,8 @@ namespace ImageViwer
                 bitmap = null;
                 imagePath = null;
                 currentIndex = -1;
-                infoText.Text = "No images";
-                statusText.Text = "No images";
+                infoText.Text = T("NoImages");
+                statusText.Text = T("NoImages");
             }
         }
 
@@ -1093,7 +1509,7 @@ namespace ImageViwer
                     DeleteCurrent();
                     break;
                 case Key.Escape:
-                    if (fullscreen) ToggleFullScreen(); else Close();
+                    Close();
                     break;
                 default:
                     handled = false;

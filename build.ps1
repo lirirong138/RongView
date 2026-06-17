@@ -3,6 +3,7 @@ $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $MyInvocation.MyCommand.Path
 $outDir = Join-Path $root "dist"
 $exe = Join-Path $outDir "ImageViwer.exe"
+$icon = Join-Path $root "app-icon.ico"
 $csc = "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
 $framework = "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319"
 $wpf = Join-Path $framework "WPF"
@@ -19,11 +20,16 @@ if (-not (Test-Path -LiteralPath $csc)) {
 
 New-Item -ItemType Directory -Force -Path $outDir | Out-Null
 
+if (-not (Test-Path -LiteralPath $icon)) {
+    & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root "tools\make_ico.ps1")
+}
+
 & $csc `
     /nologo `
     /target:winexe `
     /platform:anycpu `
     /out:$exe `
+    /win32icon:$icon `
     "/reference:$(Join-Path $wpf 'PresentationCore.dll')" `
     "/reference:$(Join-Path $wpf 'PresentationFramework.dll')" `
     "/reference:$(Join-Path $wpf 'WindowsBase.dll')" `
