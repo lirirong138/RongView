@@ -21,7 +21,7 @@ A lightweight Windows image viewer inspired by ImageGlass.
 
 ## Run
 
-### EXE version
+### EXE version -v
 
 Build the executable:
 
