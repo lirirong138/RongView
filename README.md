@@ -10,6 +10,8 @@ A lightweight Windows image viewer inspired by ImageGlass.
 - Click-drag panning
 - Right-click menu in image-only mode for close, save, save as, copy path, fit, rotate, and always-on-top actions
 - Language switching between Simplified Chinese, English, and Traditional Chinese
+- Settings window for language, default zoom mode, background, slideshow interval, startup list, startup always-on-top, and image-only opening behavior
+- Background options include dark, black, gray, light, transparent, and checker grid
 - Rotate left/right
 - Save and save as PNG, JPEG, BMP, GIF, TIFF, or WDP
 - Slideshow mode

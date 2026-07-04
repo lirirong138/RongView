@@ -42,4 +42,10 @@ if ($LASTEXITCODE -ne 0) {
     throw "Build failed with exit code $LASTEXITCODE."
 }
 
+Copy-Item -LiteralPath (Join-Path $root "Register-ImageViwer.ps1") -Destination $outDir -Force
+Copy-Item -LiteralPath (Join-Path $root "Register-ImageViwer-As-Admin.bat") -Destination $outDir -Force
+if (Test-Path -LiteralPath $icon) {
+    Copy-Item -LiteralPath $icon -Destination $outDir -Force
+}
+
 Write-Host "Built: $exe"

@@ -37,6 +37,13 @@ namespace ImageViwer
             ".srf", ".srw", ".tif", ".tiff", ".webp", ".wdp", ".x3f"
         };
 
+        private static readonly string[] CommonAssociationExtensions =
+        {
+            ".jpg", ".jpeg", ".png", ".gif", ".bmp", ".webp", ".tif", ".tiff", ".ico", ".jfif",
+            ".heic", ".heif", ".avif", ".jp2", ".jxr", ".wdp", ".raw", ".dng", ".cr2", ".cr3",
+            ".nef", ".arw", ".orf", ".rw2", ".raf", ".pef", ".srw"
+        };
+
         private readonly List<string> files = new List<string>();
         private readonly ListBox fileList = new ListBox();
         private readonly TextBlock folderText = new TextBlock();
@@ -60,8 +67,16 @@ namespace ImageViwer
         private int currentIndex = -1;
         private int imageLoadVersion;
         private string currentLanguage = "zh-CN";
+        private string defaultZoomMode = "Fit";
+        private string backgroundMode = "Dark";
+        private readonly HashSet<string> selectedAssociationExtensions = new HashSet<string>(CommonAssociationExtensions, StringComparer.OrdinalIgnoreCase);
+        private bool startWithImageList;
+        private bool startAlwaysOnTop;
+        private bool openImageOnlyOnOpen;
+        private int slideshowDelaySeconds = 3;
         private string imagePath;
         private BitmapImage bitmap;
+        private bool bitmapIsFullResolution;
         private int originalPixelWidth;
         private int originalPixelHeight;
         private double zoom = 1.0;
@@ -95,6 +110,7 @@ namespace ImageViwer
             Title = "ImageViwer";
             TrySetWindowIcon();
             InitializeLanguages();
+            LoadSettings();
             Width = 1180;
             Height = 760;
             MinWidth = 780;
@@ -105,8 +121,9 @@ namespace ImageViwer
 
             BuildUi();
             BindEvents();
+            ApplySettingsToUi(false);
 
-            slideTimer.Interval = TimeSpan.FromSeconds(3);
+            slideTimer.Interval = TimeSpan.FromSeconds(slideshowDelaySeconds);
             slideTimer.Tick += (sender, e) => NextImage();
 
             if (args.Length > 0)
@@ -169,6 +186,17 @@ namespace ImageViwer
                 {"ImageOnlyOff", "纯图片模式已关闭"}, {"AlwaysOnTopOn", "已置顶"}, {"AlwaysOnTopOff", "已取消置顶"},
                 {"DeleteConfirm", "删除这张图片？"}, {"DeleteFailed", "删除失败："}, {"NoImages", "没有图片"},
                 {"LanguageChanged", "语言已切换为简体中文"},
+                {"Settings", "设置"}, {"SettingsSaved", "设置已保存"}, {"GeneralSettings", "常规设置"},
+                {"DefaultZoomMode", "默认缩放"}, {"Fit", "适应窗口"}, {"Actual", "实际大小"},
+                {"Background", "背景"}, {"Dark", "深色"}, {"Black", "黑色"}, {"Gray", "灰色"}, {"Light", "浅色"},
+                {"Transparent", "透明"}, {"Grid", "网格"}, {"OK", "确定"},
+                {"SlideshowDelay", "幻灯片间隔（秒）"}, {"StartWithImageList", "启动时显示图片列表"},
+                {"StartAlwaysOnTop", "启动时窗口置顶"}, {"OpenImageOnlyOnOpen", "打开图片后进入纯图片模式"},
+                {"Cancel", "取消"}, {"Apply", "应用"}, {"RegisterAssociations", "注册图片文件关联"},
+                {"RegisterAssociationsHint", "关联 jpg/png/webp/tif/ico/raw 等常见图片格式"},
+                {"RegisterStarted", "已启动文件关联注册，请在弹出的管理员窗口中确认。"},
+                {"AssociationsApplied", "文件格式关联已应用"},
+                {"RegisterFailed", "启动文件关联注册失败："},
                 {"UnsupportedSave", "此格式不能直接保存。请使用另存为并选择 PNG、JPEG、BMP、GIF、TIFF 或 WDP。"}
             };
 
@@ -198,6 +226,17 @@ namespace ImageViwer
                 {"ImageOnlyOff", "Image-only mode off"}, {"AlwaysOnTopOn", "Always on top"}, {"AlwaysOnTopOff", "Always on top off"},
                 {"DeleteConfirm", "Delete this image?"}, {"DeleteFailed", "Delete failed:"}, {"NoImages", "No images"},
                 {"LanguageChanged", "Language changed to English"},
+                {"Settings", "Settings"}, {"SettingsSaved", "Settings saved"}, {"GeneralSettings", "General settings"},
+                {"DefaultZoomMode", "Default zoom"}, {"Fit", "Fit to window"}, {"Actual", "Actual size"},
+                {"Background", "Background"}, {"Dark", "Dark"}, {"Black", "Black"}, {"Gray", "Gray"}, {"Light", "Light"},
+                {"Transparent", "Transparent"}, {"Grid", "Grid"}, {"OK", "OK"},
+                {"SlideshowDelay", "Slideshow interval (seconds)"}, {"StartWithImageList", "Show image list on startup"},
+                {"StartAlwaysOnTop", "Always on top on startup"}, {"OpenImageOnlyOnOpen", "Open images in image-only mode"},
+                {"Cancel", "Cancel"}, {"Apply", "Apply"}, {"RegisterAssociations", "Register image file associations"},
+                {"RegisterAssociationsHint", "Associate common image formats such as jpg, png, webp, tif, ico, and raw"},
+                {"RegisterStarted", "Association registration started. Please confirm the administrator prompt."},
+                {"AssociationsApplied", "File associations applied"},
+                {"RegisterFailed", "Failed to start association registration:"},
                 {"UnsupportedSave", "This format cannot be saved directly. Use Save As and choose PNG, JPEG, BMP, GIF, TIFF, or WDP."}
             };
 
@@ -226,6 +265,17 @@ namespace ImageViwer
             zhTw["ImageOnlyOff"] = "純圖片模式已關閉"; zhTw["AlwaysOnTopOn"] = "已置頂"; zhTw["AlwaysOnTopOff"] = "已取消置頂";
             zhTw["DeleteConfirm"] = "刪除這張圖片？"; zhTw["DeleteFailed"] = "刪除失敗："; zhTw["NoImages"] = "沒有圖片";
             zhTw["LanguageChanged"] = "語言已切換為繁體中文";
+            zhTw["Settings"] = "設定"; zhTw["SettingsSaved"] = "設定已儲存"; zhTw["GeneralSettings"] = "一般設定";
+            zhTw["DefaultZoomMode"] = "預設縮放"; zhTw["Fit"] = "適應視窗"; zhTw["Actual"] = "實際大小";
+            zhTw["Background"] = "背景"; zhTw["Dark"] = "深色"; zhTw["Black"] = "黑色"; zhTw["Gray"] = "灰色"; zhTw["Light"] = "淺色";
+            zhTw["Transparent"] = "透明"; zhTw["Grid"] = "網格"; zhTw["OK"] = "確定";
+            zhTw["SlideshowDelay"] = "投影片間隔（秒）"; zhTw["StartWithImageList"] = "啟動時顯示圖片列表";
+            zhTw["StartAlwaysOnTop"] = "啟動時視窗置頂"; zhTw["OpenImageOnlyOnOpen"] = "開啟圖片後進入純圖片模式";
+            zhTw["Cancel"] = "取消"; zhTw["Apply"] = "套用"; zhTw["RegisterAssociations"] = "註冊圖片檔案關聯";
+            zhTw["RegisterAssociationsHint"] = "關聯 jpg/png/webp/tif/ico/raw 等常見圖片格式";
+            zhTw["RegisterStarted"] = "已啟動檔案關聯註冊，請在彈出的系統管理員視窗中確認。";
+            zhTw["AssociationsApplied"] = "檔案格式關聯已套用";
+            zhTw["RegisterFailed"] = "啟動檔案關聯註冊失敗：";
             zhTw["UnsupportedSave"] = "此格式不能直接儲存。請使用另存新檔並選擇 PNG、JPEG、BMP、GIF、TIFF 或 WDP。";
             languages["zh-TW"] = zhTw;
         }
@@ -236,6 +286,132 @@ namespace ImageViwer
             if (languages.TryGetValue(currentLanguage, out table) && table.ContainsKey(key)) return table[key];
             if (languages.TryGetValue("en-US", out table) && table.ContainsKey(key)) return table[key];
             return key;
+        }
+
+        private string SettingsPath
+        {
+            get
+            {
+                return Path.Combine(
+                    Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                    "ImageViwer",
+                    "settings.ini");
+            }
+        }
+
+        private void LoadSettings()
+        {
+            var path = SettingsPath;
+            if (!File.Exists(path)) return;
+
+            foreach (var line in File.ReadAllLines(path))
+            {
+                var index = line.IndexOf('=');
+                if (index <= 0) continue;
+                var key = line.Substring(0, index).Trim();
+                var value = line.Substring(index + 1).Trim();
+                if (key == "Language" && languages.ContainsKey(value)) currentLanguage = value;
+                else if (key == "DefaultZoomMode") defaultZoomMode = value == "Actual" ? "Actual" : "Fit";
+                else if (key == "BackgroundMode") backgroundMode = value;
+                else if (key == "AssociationExtensions")
+                {
+                    selectedAssociationExtensions.Clear();
+                    foreach (var ext in value.Split(new[] { ';' }, StringSplitOptions.RemoveEmptyEntries))
+                    {
+                        selectedAssociationExtensions.Add(ext.Trim());
+                    }
+                }
+                else if (key == "StartWithImageList") startWithImageList = value == "true";
+                else if (key == "StartAlwaysOnTop") startAlwaysOnTop = value == "true";
+                else if (key == "OpenImageOnlyOnOpen") openImageOnlyOnOpen = value == "true";
+                else if (key == "SlideshowDelaySeconds")
+                {
+                    int seconds;
+                    if (int.TryParse(value, out seconds)) slideshowDelaySeconds = Math.Max(1, Math.Min(seconds, 60));
+                }
+            }
+        }
+
+        private void SaveSettings()
+        {
+            var path = SettingsPath;
+            Directory.CreateDirectory(Path.GetDirectoryName(path));
+            File.WriteAllLines(path, new[]
+            {
+                "Language=" + currentLanguage,
+                "DefaultZoomMode=" + defaultZoomMode,
+                "BackgroundMode=" + backgroundMode,
+                "AssociationExtensions=" + string.Join(";", selectedAssociationExtensions.ToArray()),
+                "StartWithImageList=" + (startWithImageList ? "true" : "false"),
+                "StartAlwaysOnTop=" + (startAlwaysOnTop ? "true" : "false"),
+                "OpenImageOnlyOnOpen=" + (openImageOnlyOnOpen ? "true" : "false"),
+                "SlideshowDelaySeconds=" + slideshowDelaySeconds
+            });
+        }
+
+        private void ApplySettingsToUi(bool updateStatus)
+        {
+            ApplyBackgroundMode();
+            alwaysOnTop = startAlwaysOnTop;
+            Topmost = alwaysOnTop || fullscreen;
+            slideTimer.Interval = TimeSpan.FromSeconds(slideshowDelaySeconds);
+            if (startWithImageList && !sidebarVisible)
+            {
+                ToggleSidebar();
+            }
+            else if (!startWithImageList && sidebarVisible)
+            {
+                ToggleSidebar();
+            }
+            if (bitmap != null && !imageOnlyMode)
+            {
+                if (defaultZoomMode == "Actual") ActualSize(); else FitImage();
+            }
+            if (bitmap != null && openImageOnlyOnOpen && !imageOnlyMode)
+            {
+                ToggleImageOnlyMode();
+            }
+            if (updateStatus)
+            {
+                statusText.Text = T("SettingsSaved");
+            }
+        }
+
+        private void ApplyBackgroundMode()
+        {
+            var color = "#111318";
+            if (backgroundMode == "Black") color = "#000000";
+            else if (backgroundMode == "Light") color = "#F3F4F6";
+            else if (backgroundMode == "Gray") color = "#2B2F36";
+            Brush brush;
+            if (backgroundMode == "Transparent") brush = Brushes.Transparent;
+            else if (backgroundMode == "Grid") brush = CreateCheckerBrush();
+            else brush = Brush(color);
+            if (!imageOnlyMode)
+            {
+                Background = brush;
+                rootPanel.Background = brush;
+                mainGrid.Background = brush;
+                viewer.Background = brush;
+                imageHost.Background = brush;
+            }
+        }
+
+        private Brush CreateCheckerBrush()
+        {
+            var group = new DrawingGroup();
+            group.Children.Add(new GeometryDrawing(Brush("#F0F1F3"), null, new RectangleGeometry(new Rect(0, 0, 20, 20))));
+            group.Children.Add(new GeometryDrawing(Brush("#D8DADF"), null, new RectangleGeometry(new Rect(0, 0, 10, 10))));
+            group.Children.Add(new GeometryDrawing(Brush("#D8DADF"), null, new RectangleGeometry(new Rect(10, 10, 10, 10))));
+            var brush = new DrawingBrush(group)
+            {
+                TileMode = TileMode.Tile,
+                Viewport = new Rect(0, 0, 20, 20),
+                ViewportUnits = BrushMappingMode.Absolute,
+                Stretch = Stretch.None
+            };
+            brush.Freeze();
+            return brush;
         }
 
         private void BuildUi()
@@ -271,6 +447,7 @@ namespace ImageViwer
 
             var rightTools = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
             toolbarGrid.Children.Add(rightTools);
+            AddIconButton(rightTools, "\uE713", T("Settings"), (s, e) => ShowSettingsWindow());
             AddIconButton(rightTools, "\uE8C8", T("CopyPath"), (s, e) => CopyPath());
             AddTextButton(rightTools, "Lang", T("Language"), (s, e) => ShowLanguageMenu());
             AddIconButton(rightTools, "\uE73F", T("ImageOnly"), (s, e) => ToggleImageOnlyMode());
@@ -547,6 +724,294 @@ namespace ImageViwer
             }
         }
 
+        private void ShowSettingsWindow()
+        {
+            var dialog = new Window
+            {
+                Title = T("Settings"),
+                Owner = this,
+                Width = 460,
+                Height = 520,
+                ResizeMode = ResizeMode.NoResize,
+                WindowStartupLocation = WindowStartupLocation.CenterOwner,
+                Background = Brush("#20242D")
+            };
+
+            var dialogRoot = new DockPanel();
+            dialog.Content = dialogRoot;
+
+            var actions = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                HorizontalAlignment = HorizontalAlignment.Right,
+                Margin = new Thickness(18, 10, 18, 18)
+            };
+            DockPanel.SetDock(actions, Dock.Bottom);
+            dialogRoot.Children.Add(actions);
+
+            var scroll = new ScrollViewer
+            {
+                VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+                Margin = new Thickness(0)
+            };
+            ApplyModernScrollBarStyle(scroll);
+            dialogRoot.Children.Add(scroll);
+
+            var root = new StackPanel { Margin = new Thickness(18, 18, 18, 8) };
+            scroll.Content = root;
+
+            var title = new TextBlock
+            {
+                Text = T("GeneralSettings"),
+                Foreground = Brush("#EEF3FF"),
+                FontFamily = new FontFamily("Segoe UI"),
+                FontSize = 18,
+                FontWeight = FontWeights.SemiBold,
+                Margin = new Thickness(0, 0, 0, 14)
+            };
+            root.Children.Add(title);
+
+            var languageBox = AddSettingsCombo(root, T("Language"), new[] { "\u7b80\u4f53\u4e2d\u6587", "English", "\u7e41\u9ad4\u4e2d\u6587" });
+            languageBox.SelectedIndex = currentLanguage == "en-US" ? 1 : currentLanguage == "zh-TW" ? 2 : 0;
+
+            var zoomBox = AddSettingsCombo(root, T("DefaultZoomMode"), new[] { T("Fit"), T("Actual") });
+            zoomBox.SelectedIndex = defaultZoomMode == "Actual" ? 1 : 0;
+
+            var backgroundBox = AddSettingsCombo(root, T("Background"), new[] { T("Dark"), T("Black"), T("Gray"), T("Light"), T("Transparent"), T("Grid") });
+            backgroundBox.SelectedIndex = backgroundMode == "Black" ? 1 : backgroundMode == "Gray" ? 2 : backgroundMode == "Light" ? 3 : backgroundMode == "Transparent" ? 4 : backgroundMode == "Grid" ? 5 : 0;
+
+            var delayBox = AddSettingsCombo(root, T("SlideshowDelay"), new[] { "1", "2", "3", "5", "8", "10", "15", "30", "60" });
+            delayBox.SelectedItem = slideshowDelaySeconds.ToString();
+            if (delayBox.SelectedIndex < 0) delayBox.SelectedIndex = 2;
+
+            var listCheck = AddSettingsCheckBox(root, T("StartWithImageList"), startWithImageList);
+            var topCheck = AddSettingsCheckBox(root, T("StartAlwaysOnTop"), startAlwaysOnTop);
+            var imageOnlyCheck = AddSettingsCheckBox(root, T("OpenImageOnlyOnOpen"), openImageOnlyOnOpen);
+
+            var associationHint = new TextBlock
+            {
+                Text = T("RegisterAssociationsHint"),
+                Foreground = Brush("#8D98AB"),
+                FontFamily = new FontFamily("Segoe UI"),
+                TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(0, 14, 0, 6)
+            };
+            root.Children.Add(associationHint);
+
+            var associationChecks = new List<CheckBox>();
+            var associationPanel = new WrapPanel { Margin = new Thickness(0, 0, 0, 8) };
+            root.Children.Add(associationPanel);
+            foreach (var ext in CommonAssociationExtensions)
+            {
+                var check = new CheckBox
+                {
+                    Content = ext,
+                    Tag = ext,
+                    IsChecked = selectedAssociationExtensions.Contains(ext),
+                    Foreground = Brush("#DDE5F4"),
+                    FontFamily = new FontFamily("Consolas"),
+                    Margin = new Thickness(0, 2, 12, 4),
+                    MinWidth = 58
+                };
+                associationChecks.Add(check);
+                associationPanel.Children.Add(check);
+            }
+
+            Action applySettings = () =>
+            {
+                currentLanguage = languageBox.SelectedIndex == 1 ? "en-US" : languageBox.SelectedIndex == 2 ? "zh-TW" : "zh-CN";
+                defaultZoomMode = zoomBox.SelectedIndex == 1 ? "Actual" : "Fit";
+                backgroundMode = backgroundBox.SelectedIndex == 1 ? "Black" : backgroundBox.SelectedIndex == 2 ? "Gray" : backgroundBox.SelectedIndex == 3 ? "Light" : backgroundBox.SelectedIndex == 4 ? "Transparent" : backgroundBox.SelectedIndex == 5 ? "Grid" : "Dark";
+                int seconds;
+                if (int.TryParse((string)delayBox.SelectedItem, out seconds)) slideshowDelaySeconds = Math.Max(1, Math.Min(seconds, 60));
+                startWithImageList = listCheck.IsChecked == true;
+                startAlwaysOnTop = topCheck.IsChecked == true;
+                openImageOnlyOnOpen = imageOnlyCheck.IsChecked == true;
+                selectedAssociationExtensions.Clear();
+                foreach (var check in associationChecks)
+                {
+                    if (check.IsChecked == true)
+                    {
+                        selectedAssociationExtensions.Add((string)check.Tag);
+                    }
+                }
+                SaveSettings();
+                ApplySettingsToUi(true);
+                RegisterImageAssociations(selectedAssociationExtensions);
+            };
+
+            var cancelButton = CreateSettingsButton(T("Cancel"));
+            cancelButton.Click += (s, e) => dialog.Close();
+            actions.Children.Add(cancelButton);
+
+            var applyButton = CreateSettingsButton(T("Apply"));
+            applyButton.Margin = new Thickness(8, 0, 0, 0);
+            applyButton.Click += (s, e) => applySettings();
+            actions.Children.Add(applyButton);
+
+            var okButton = CreateSettingsButton(T("OK"));
+            okButton.Margin = new Thickness(8, 0, 0, 0);
+            okButton.Click += (s, e) =>
+            {
+                applySettings();
+                dialog.Close();
+            };
+            actions.Children.Add(okButton);
+
+            dialog.ShowDialog();
+        }
+
+        private ComboBox AddSettingsCombo(Panel root, string label, string[] values)
+        {
+            var text = new TextBlock
+            {
+                Text = label,
+                Foreground = Brush("#DDE5F4"),
+                FontFamily = new FontFamily("Segoe UI"),
+                Margin = new Thickness(0, 6, 0, 4)
+            };
+            root.Children.Add(text);
+            var combo = new ComboBox
+            {
+                Height = 28,
+                FontFamily = new FontFamily("Segoe UI"),
+                Margin = new Thickness(0, 0, 0, 8)
+            };
+            foreach (var value in values) combo.Items.Add(value);
+            root.Children.Add(combo);
+            return combo;
+        }
+
+        private CheckBox AddSettingsCheckBox(Panel root, string label, bool value)
+        {
+            var check = new CheckBox
+            {
+                Content = label,
+                IsChecked = value,
+                Foreground = Brush("#DDE5F4"),
+                FontFamily = new FontFamily("Segoe UI"),
+                Margin = new Thickness(0, 6, 0, 2)
+            };
+            root.Children.Add(check);
+            return check;
+        }
+
+        private Button CreateSettingsButton(string text)
+        {
+            return new Button
+            {
+                Content = text,
+                MinWidth = 76,
+                Height = 30,
+                Padding = new Thickness(12, 4, 12, 4),
+                Foreground = Brush("#EEF3FF"),
+                Background = Brush("#2A2F3A"),
+                BorderBrush = Brush("#3A4150"),
+                FontFamily = new FontFamily("Segoe UI")
+            };
+        }
+
+        private void RegisterImageAssociations(IEnumerable<string> extensions)
+        {
+            try
+            {
+                var selected = extensions.Where(ext => !string.IsNullOrWhiteSpace(ext)).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+                if (selected.Count == 0) return;
+
+                var exe = System.Diagnostics.Process.GetCurrentProcess().MainModule.FileName;
+                var command = "\"" + exe + "\" \"%1\"";
+                const string progId = "ImageViwer.Image";
+
+                using (var progKey = Registry.CurrentUser.CreateSubKey(@"Software\Classes\" + progId))
+                {
+                    progKey.SetValue("", "ImageViwer Image");
+                }
+                using (var iconKey = Registry.CurrentUser.CreateSubKey(@"Software\Classes\" + progId + @"\DefaultIcon"))
+                {
+                    iconKey.SetValue("", "\"" + exe + "\",0");
+                }
+                using (var commandKey = Registry.CurrentUser.CreateSubKey(@"Software\Classes\" + progId + @"\shell\open\command"))
+                {
+                    commandKey.SetValue("", command);
+                }
+
+                using (var appKey = Registry.CurrentUser.CreateSubKey(@"Software\Classes\Applications\ImageViwer.exe"))
+                {
+                    appKey.SetValue("", "ImageViwer");
+                    appKey.SetValue("FriendlyAppName", "ImageViwer");
+                    appKey.SetValue("ApplicationCompany", "ImageViwer");
+                    appKey.SetValue("ApplicationDescription", "Lightweight image viewer");
+                    appKey.SetValue("ApplicationIcon", "\"" + exe + "\",0");
+                }
+                using (var appCommandKey = Registry.CurrentUser.CreateSubKey(@"Software\Classes\Applications\ImageViwer.exe\shell\open\command"))
+                {
+                    appCommandKey.SetValue("", command);
+                }
+                using (var appTypesKey = Registry.CurrentUser.CreateSubKey(@"Software\Classes\Applications\ImageViwer.exe\SupportedTypes"))
+                {
+                    foreach (var ext in selected) appTypesKey.SetValue(ext, "");
+                }
+                using (var appAssocKey = Registry.CurrentUser.CreateSubKey(@"Software\ImageViwer\Capabilities\FileAssociations"))
+                {
+                    foreach (var ext in selected) appAssocKey.SetValue(ext, progId);
+                }
+                using (var appCapabilitiesKey = Registry.CurrentUser.CreateSubKey(@"Software\ImageViwer\Capabilities"))
+                {
+                    appCapabilitiesKey.SetValue("ApplicationName", "ImageViwer");
+                    appCapabilitiesKey.SetValue("ApplicationDescription", "Lightweight image viewer");
+                    appCapabilitiesKey.SetValue("ApplicationIcon", "\"" + exe + "\",0");
+                }
+                using (var registeredApps = Registry.CurrentUser.CreateSubKey(@"Software\RegisteredApplications"))
+                {
+                    registeredApps.SetValue("ImageViwer", @"Software\ImageViwer\Capabilities");
+                }
+
+                foreach (var ext in selected)
+                {
+                    using (var openWithProgIds = Registry.CurrentUser.CreateSubKey(@"Software\Classes\" + ext + @"\OpenWithProgids"))
+                    {
+                        openWithProgIds.SetValue(progId, new byte[0], RegistryValueKind.Binary);
+                    }
+                    using (var extAppProgIds = Registry.CurrentUser.CreateSubKey(@"Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\" + ext + @"\OpenWithProgids"))
+                    {
+                        extAppProgIds.SetValue(progId, new byte[0], RegistryValueKind.Binary);
+                    }
+                    using (var openWithList = Registry.CurrentUser.CreateSubKey(@"Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\" + ext + @"\OpenWithList"))
+                    {
+                        openWithList.SetValue("a", "ImageViwer.exe");
+                        openWithList.SetValue("MRUList", "a");
+                    }
+                    using (var shellKey = Registry.CurrentUser.CreateSubKey(@"Software\Classes\SystemFileAssociations\" + ext + @"\shell\ImageViwer"))
+                    {
+                        shellKey.SetValue("MUIVerb", "Open with ImageViwer");
+                        shellKey.SetValue("Icon", "\"" + exe + "\",0");
+                    }
+                    using (var shellCommandKey = Registry.CurrentUser.CreateSubKey(@"Software\Classes\SystemFileAssociations\" + ext + @"\shell\ImageViwer\command"))
+                    {
+                        shellCommandKey.SetValue("", command);
+                    }
+
+                    using (var userChoice = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\" + ext + @"\UserChoice"))
+                    {
+                        if (userChoice == null)
+                        {
+                            using (var extKey = Registry.CurrentUser.CreateSubKey(@"Software\Classes\" + ext))
+                            {
+                                extKey.SetValue("", progId);
+                            }
+                        }
+                    }
+                }
+
+                statusText.Text = T("AssociationsApplied");
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show(T("RegisterFailed") + "\n" + ex.Message, "ImageViwer", MessageBoxButton.OK, MessageBoxImage.Error);
+            }
+        }
+
         private void FocusMainWindow()
         {
             Dispatcher.BeginInvoke(new Action(() =>
@@ -763,6 +1228,7 @@ namespace ImageViwer
             currentIndex = index;
             imagePath = path;
             fitToWindow = true;
+            bitmapIsFullResolution = false;
             rotate.Angle = 0;
             translate.X = 0;
             translate.Y = 0;
@@ -821,14 +1287,37 @@ namespace ImageViwer
                 {
                     if (loadVersion != imageLoadVersion || !string.Equals(imagePath, path, StringComparison.OrdinalIgnoreCase)) return;
                     bitmap = loaded;
+                    bitmapIsFullResolution = initialDecodeSize <= 0;
                     originalPixelWidth = bitmap.PixelWidth;
                     originalPixelHeight = bitmap.PixelHeight;
                     image.Source = bitmap;
                     UpdateInfoText(path, fileInfo.Length);
                     BeginLoadOriginalImageSize(path, fileInfo.Length);
-                    if (imageOnlyMode) FitImageOnlyWindow(); else FitImage();
+                    ApplyDefaultViewAfterImageLoaded();
                 }), DispatcherPriority.Background);
             });
+        }
+
+        private void ApplyDefaultViewAfterImageLoaded()
+        {
+            if (openImageOnlyOnOpen && !imageOnlyMode)
+            {
+                ToggleImageOnlyMode();
+                return;
+            }
+
+            if (imageOnlyMode)
+            {
+                FitImageOnlyWindow();
+            }
+            else if (defaultZoomMode == "Actual")
+            {
+                ActualSize();
+            }
+            else
+            {
+                FitImage();
+            }
         }
 
         private void UpdateInfoText(string path)
@@ -923,12 +1412,55 @@ namespace ImageViwer
 
         private void ActualSize()
         {
+            EnsureFullResolutionBitmap();
             fitToWindow = false;
             zoom = 1.0;
             translate.X = 0;
             translate.Y = 0;
             RefreshTransform();
-            CenterImage();
+            if (imageOnlyMode)
+            {
+                ResizeImageOnlyWindow(false);
+            }
+            else
+            {
+                CenterImage();
+            }
+        }
+
+        private void EnsureFullResolutionBitmap()
+        {
+            if (bitmap == null || string.IsNullOrEmpty(imagePath) || !File.Exists(imagePath)) return;
+            if (bitmapIsFullResolution && originalPixelWidth > 0 && originalPixelHeight > 0 &&
+                bitmap.PixelWidth >= originalPixelWidth && bitmap.PixelHeight >= originalPixelHeight)
+            {
+                return;
+            }
+
+            try
+            {
+                using (var stream = File.Open(imagePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+                {
+                    var loaded = new BitmapImage();
+                    loaded.BeginInit();
+                    loaded.CacheOption = BitmapCacheOption.OnLoad;
+                    loaded.CreateOptions = BitmapCreateOptions.IgnoreColorProfile;
+                    loaded.StreamSource = stream;
+                    loaded.EndInit();
+                    loaded.Freeze();
+
+                    bitmap = loaded;
+                    bitmapIsFullResolution = true;
+                    image.Source = bitmap;
+                    originalPixelWidth = bitmap.PixelWidth;
+                    originalPixelHeight = bitmap.PixelHeight;
+                    UpdateInfoText(imagePath);
+                }
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show(T("CouldNotOpen") + "\n" + imagePath + "\n\n" + ex.Message, "ImageViwer");
+            }
         }
 
         private void SetZoom(double value)
@@ -993,12 +1525,12 @@ namespace ImageViwer
 
         private double GetNaturalImageWidth()
         {
-            return bitmap == null ? 1 : Math.Max(bitmap.Width, 1);
+            return bitmap == null ? 1 : Math.Max(bitmap.PixelWidth, 1);
         }
 
         private double GetNaturalImageHeight()
         {
-            return bitmap == null ? 1 : Math.Max(bitmap.Height, 1);
+            return bitmap == null ? 1 : Math.Max(bitmap.PixelHeight, 1);
         }
 
         private void CenterImage()
@@ -1213,6 +1745,7 @@ namespace ImageViwer
             AddLanguageSubMenuItem(languageItem, "English", "en-US");
             AddLanguageSubMenuItem(languageItem, "繁體中文", "zh-TW");
             menu.Items.Add(languageItem);
+            AddMenuItem(menu, T("Settings"), (s, e) => ShowSettingsWindow());
             menu.Items.Add(new Separator());
 
             var topItem = AddMenuItem(menu, T("AlwaysOnTopContext"), (s, e) => ToggleAlwaysOnTop());
@@ -1307,7 +1840,7 @@ namespace ImageViwer
                 MinWidth = previousMinWidth;
                 MinHeight = previousMinHeight;
                 WindowState = previousWindowState;
-                Background = Brush("#111318");
+                ApplyBackgroundMode();
                 statusText.Text = T("ImageOnlyOff");
             }
             if (imageOnlyMode)
