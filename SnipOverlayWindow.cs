@@ -19,7 +19,7 @@ using System.Windows.Threading;
 using Drawing = System.Drawing;
 using Forms = System.Windows.Forms;
 
-namespace ImageViwer
+namespace RongView
 {
     internal class SnipOverlayWindow : Window
     {
@@ -77,6 +77,7 @@ namespace ImageViwer
         private readonly Dictionary<SnipTool, Button> annotationToolButtons = new Dictionary<SnipTool, Button>();
         private readonly List<Button> snipToolButtons = new List<Button>();
         private string currentColorValue = "#000000";
+        private string currentRgbValue = "RGB 0, 0, 0";
         private readonly Stack<UIElement> undoStack = new Stack<UIElement>();
         private readonly Stack<UIElement> redoStack = new Stack<UIElement>();
         private readonly DispatcherTimer strokePreviewTimer = new DispatcherTimer();
@@ -805,7 +806,10 @@ namespace ImageViwer
             }
             else if (e.Key == Key.C)
             {
-                ClipboardHelper.SetTextAsync(currentColorValue, this, null);
+                ClipboardHelper.SetTextAsync(
+                    Keyboard.Modifiers.HasFlag(ModifierKeys.Shift) ? currentRgbValue : currentColorValue,
+                    this,
+                    null);
                 e.Handled = true;
             }
             else if ((e.Key == Key.Delete || e.Key == Key.Back) && selectedAnnotation != null)
@@ -891,12 +895,11 @@ namespace ImageViwer
             int pixelY;
             var color = GetDesktopPixelColor(point, out pixelX, out pixelY);
             currentColorValue = string.Format("#{0:X2}{1:X2}{2:X2}", color.R, color.G, color.B);
+            currentRgbValue = string.Format("RGB {0}, {1}, {2}", color.R, color.G, color.B);
             colorSwatch.Fill = new SolidColorBrush(color);
             colorInfoText.Text = string.Format(
-                "RGB {0}, {1}, {2}\n{3}\nC 复制颜色值",
-                color.R,
-                color.G,
-                color.B,
+                "{0}\n{1}\nC 复制 HEX · Shift+C 复制 RGB",
+                currentRgbValue,
                 currentColorValue);
             UpdateMagnifier(pixelX, pixelY);
 

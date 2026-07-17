@@ -18,7 +18,7 @@ using System.Windows.Threading;
 using Drawing = System.Drawing;
 using Forms = System.Windows.Forms;
 
-namespace ImageViwer
+namespace RongView
 {
     internal static class ScreenCaptureHelper
     {

@@ -1,103 +1,72 @@
 # 荣学长看图 / RongView
 
-A lightweight Windows image viewer inspired by ImageGlass.
+荣学长看图是一款 Windows 本地图片查看工具，支持图片浏览、截图标注、贴图参考、基础编辑和文件关联。
 
-## Features
+## 主要功能
 
-- Open a single image or scan an entire folder
-- Previous/next navigation with keyboard shortcuts
-- Zoom in/out, actual size, fit to window, and mouse wheel zoom
-- Click-drag panning
-- Right-click menu in image-only mode for close, save, save as, copy path, fit, rotate, and always-on-top actions
-- Language switching between Simplified Chinese, English, and Traditional Chinese
-- Settings window for language, default zoom mode, background, slideshow interval, startup list, startup always-on-top, and image-only opening behavior
-- Background options include dark, black, gray, light, transparent, and checker grid
-- Rotate left/right
-- Save and save as PNG, JPEG, BMP, GIF, TIFF, or WDP
-- Slideshow mode
-- Side file list with current image metadata
-- Copy the current image path
-- Move the current image to the Recycle Bin after confirmation
+- 打开单张图片或图片文件夹
+- 上一张、下一张、首页、末页导航
+- 适应窗口、实际大小、缩放和平移
+- 左旋、右旋、保存、另存为
+- 截图、截图标注、复制图片、复制路径
+- 图片贴到屏幕，支持置顶、透明度和批量管理
+- 纯图片模式、全屏、窗口置顶
+- 深色/浅色主题和多种图片背景
+- 简体中文、繁体中文、英文界面
+- 删除图片后支持 Ctrl+Z 撤销
+- 支持注册为 Windows 图片打开方式
 
-## Run
-
-### EXE version -v
-
-Build the executable:
+## 构建
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\build.ps1
 ```
 
-Run:
+构建产物：
 
 ```powershell
 .\dist\RongView.exe
 ```
 
-Open a file or folder directly:
+## 运行
+
+直接启动：
+
+```powershell
+.\dist\RongView.exe
+```
+
+打开文件或文件夹：
 
 ```powershell
 .\dist\RongView.exe "D:\Pictures"
 ```
 
-Register RongView for local image files:
+注册图片文件关联：
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\Register-RongView.ps1
 ```
 
-The registration script adds 荣学长看图 (RongView) to "Open with", adds a right-click command, and sets the default only for extensions that do not already have a Windows `UserChoice` lock. On Windows 10/11, changing an existing default app usually requires one manual confirmation in Settings > Apps > Default apps > 荣学长看图 (RongView).
+## 快捷键
 
-### Legacy Windows PowerShell prototype
-
-This older prototype uses Windows built-in WPF APIs and does not require compilation. The maintained app is `RongView.exe`.
-
-Double-click `ImageViwer.bat`, or run:
-
-```powershell
-powershell -ExecutionPolicy Bypass -File .\ImageViwer.ps1
-```
-
-Open a file or folder directly:
-
-```powershell
-powershell -ExecutionPolicy Bypass -File .\ImageViwer.ps1 "D:\Pictures"
-```
-
-### Python version
-
-```powershell
-python -m venv .venv
-.\.venv\Scripts\Activate.ps1
-pip install -r requirements.txt
-python imageviwer.py
-```
-
-## Shortcuts
-
-| Shortcut | Action |
+| 快捷键 | 功能 |
 | --- | --- |
-| `Ctrl+O` | Open image |
-| `Ctrl+Shift+O` | Open folder |
-| `Left` / `Right` | Previous / next image |
-| `Up` / `Down` | Previous / next image |
-| `PageUp` / `PageDown` | Previous / next image |
-| `P` / `N` | Previous / next image |
-| `Home` / `End` | First / last image |
-| `+` / `-` | Zoom in / out |
-| `Ctrl+0` | Fit to window |
-| `Ctrl+1` | Actual size |
-| `[` / `]` | Rotate left / right |
-| `R` / `Shift+R` | Rotate right / left |
-| `Ctrl+S` | Save current image |
-| `Ctrl+Shift+S` | Save as |
-| `F` | Fit to window |
-| `L` | Show / hide image list |
-| `B` | Toggle image-only mode |
-| `T` | Toggle always on top |
-| `Ctrl+C` | Copy current image path |
-| `F11` / `Enter` | Toggle fullscreen |
-| `Space` | Start / stop slideshow |
-| `Delete` | Delete current image |
-| `Esc` | Exit fullscreen or close |
+| `Ctrl+O` | 打开图片 |
+| `Ctrl+Shift+O` | 打开文件夹 |
+| `Left` / `Right` | 上一张 / 下一张 |
+| `Up` / `Down` | 上一张 / 下一张 |
+| `PageUp` / `PageDown` | 上一张 / 下一张 |
+| `Home` / `End` | 第一张 / 最后一张 |
+| `+` / `-` | 放大 / 缩小 |
+| `Ctrl+0` | 适应窗口 |
+| `Ctrl+1` | 实际大小 |
+| `[` / `]` | 左旋 / 右旋 |
+| `Ctrl+S` | 保存 |
+| `Ctrl+Shift+S` | 另存为 |
+| `Ctrl+C` | 复制图片路径 |
+| `Ctrl+Z` | 撤销删除 |
+| `F11` / `Enter` | 全屏 |
+| `Space` | 播放 / 停止幻灯片 |
+| `Delete` | 删除当前图片 |
+| `Esc` | 退出全屏或关闭 |

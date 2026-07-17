@@ -19,9 +19,6 @@ if (-not (Test-Path -LiteralPath $csc)) {
 }
 
 New-Item -ItemType Directory -Force -Path $outDir | Out-Null
-Remove-Item -LiteralPath (Join-Path $outDir "ImageViwer.exe") -Force -ErrorAction SilentlyContinue
-Remove-Item -LiteralPath (Join-Path $outDir "Register-ImageViwer.ps1") -Force -ErrorAction SilentlyContinue
-Remove-Item -LiteralPath (Join-Path $outDir "Register-ImageViwer-As-Admin.bat") -Force -ErrorAction SilentlyContinue
 
 if (-not (Test-Path -LiteralPath $icon)) {
     & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root "tools\make_ico.ps1")

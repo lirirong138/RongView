@@ -18,10 +18,12 @@ using System.Windows.Threading;
 using Drawing = System.Drawing;
 using Forms = System.Windows.Forms;
 
-namespace ImageViwer
+namespace RongView
 {
     internal class PinnedImageWindow : Window
     {
+        private static readonly List<PinnedImageWindow> OpenPins = new List<PinnedImageWindow>();
+
         private readonly Grid root = new Grid();
         private readonly Border imageFrame = new Border();
         private readonly Image image = new Image();
@@ -36,6 +38,7 @@ namespace ImageViwer
         private bool locked;
         private bool toolbarVisible;
         private bool shadowVisible = true;
+        private double imageOpacity = 1.0;
         private Point dragStartScreen;
         private double dragWindowLeft;
         private double dragWindowTop;
@@ -121,7 +124,12 @@ namespace ImageViwer
             {
                 if (e.Key == Key.Escape) Close();
             };
-            Loaded += (s, e) => MoveInsideScreen(Left, Top);
+            Loaded += (s, e) =>
+            {
+                RegisterPin(this);
+                MoveInsideScreen(Left, Top);
+            };
+            Closed += (s, e) => UnregisterPin(this);
         }
 
         private void BuildToolbar()
@@ -205,6 +213,12 @@ namespace ImageViwer
             ApplyShadow();
         }
 
+        private void SetImageOpacity(double value)
+        {
+            imageOpacity = Math.Max(0.2, Math.Min(1.0, value));
+            imageFrame.Opacity = imageOpacity;
+        }
+
         private void ApplyShadow()
         {
             imageFrame.Effect = shadowVisible
@@ -257,6 +271,10 @@ namespace ImageViwer
         private void ShowContextMenu()
         {
             var menu = new ContextMenu();
+            var tip = new MenuItem { Header = "滚轮缩放 · 拖拽移动 · Esc 关闭", IsEnabled = false };
+            menu.Items.Add(tip);
+            menu.Items.Add(new Separator());
+
             AddMenuItem(menu, "复制图像", (s, e) => CopySourceToClipboard());
             AddMenuItem(menu, "图像另存为...", (s, e) => SaveAsPng());
             menu.Items.Add(new Separator());
@@ -271,6 +289,7 @@ namespace ImageViwer
             menu.Items.Add(new Separator());
 
             menu.Items.Add(CreateZoomMenu());
+            menu.Items.Add(CreateOpacityMenu());
             menu.Items.Add(CreateProcessingMenu());
             menu.Items.Add(new Separator());
 
@@ -280,6 +299,7 @@ namespace ImageViwer
             AddMenuItem(groupMenu, "默认分组", (s, e) => { });
             AddMenuItem(groupMenu, "新建分组...", (s, e) => { }).IsEnabled = false;
             menu.Items.Add(groupMenu);
+            menu.Items.Add(CreatePinManagementMenu());
             var folderItem = AddMenuItem(menu, "在文件夹中查看", (s, e) => ShowSavedFileInFolder());
             folderItem.IsEnabled = !string.IsNullOrEmpty(savedPath) && File.Exists(savedPath);
             menu.Items.Add(new Separator());
@@ -305,6 +325,24 @@ namespace ImageViwer
             return menu;
         }
 
+        private MenuItem CreateOpacityMenu()
+        {
+            var menu = new MenuItem { Header = "透明度" };
+            AddOpacityMenuItem(menu, "100%", 1.0);
+            AddOpacityMenuItem(menu, "85%", 0.85);
+            AddOpacityMenuItem(menu, "70%", 0.7);
+            AddOpacityMenuItem(menu, "50%", 0.5);
+            AddOpacityMenuItem(menu, "35%", 0.35);
+            return menu;
+        }
+
+        private void AddOpacityMenuItem(MenuItem menu, string label, double value)
+        {
+            var item = AddMenuItem(menu, label, (s, e) => SetImageOpacity(value));
+            item.IsCheckable = true;
+            item.IsChecked = Math.Abs(imageOpacity - value) < 0.01;
+        }
+
         private MenuItem CreateProcessingMenu()
         {
             var menu = new MenuItem { Header = "图像处理" };
@@ -319,6 +357,17 @@ namespace ImageViwer
             var menu = new MenuItem { Header = string.Format("{0} × {1}", source.PixelWidth, source.PixelHeight) };
             AddMenuItem(menu, "100%", (s, e) => SetScale(1.0));
             AddMenuItem(menu, "复制尺寸", (s, e) => ClipboardHelper.SetTextAsync(string.Format("{0} × {1}", source.PixelWidth, source.PixelHeight), this, null));
+            return menu;
+        }
+
+        private MenuItem CreatePinManagementMenu()
+        {
+            var menu = new MenuItem { Header = "贴图管理" };
+            AddMenuItem(menu, "显示全部工具条", (s, e) => SetAllToolbars(true));
+            AddMenuItem(menu, "隐藏全部工具条", (s, e) => SetAllToolbars(false));
+            AddMenuItem(menu, "全部恢复不透明", (s, e) => SetAllOpacity(1.0));
+            AddMenuItem(menu, "关闭其它贴图", (s, e) => CloseOtherPins(this));
+            AddMenuItem(menu, "关闭全部贴图", (s, e) => CloseAllPins());
             return menu;
         }
 
@@ -339,6 +388,12 @@ namespace ImageViwer
         {
             locked = !locked;
             Cursor = locked ? Cursors.Arrow : Cursors.SizeAll;
+        }
+
+        private void SetToolbarVisible(bool visible)
+        {
+            toolbarVisible = visible;
+            toolbar.Visibility = toolbarVisible ? Visibility.Visible : Visibility.Collapsed;
         }
 
         private void PasteClipboardAsPin()
@@ -427,6 +482,57 @@ namespace ImageViwer
                 encoder.Save(stream);
             }
             savedPath = dialog.FileName;
+        }
+
+        private static void RegisterPin(PinnedImageWindow pin)
+        {
+            if (pin == null || OpenPins.Contains(pin)) return;
+            OpenPins.Add(pin);
+        }
+
+        private static void UnregisterPin(PinnedImageWindow pin)
+        {
+            OpenPins.Remove(pin);
+        }
+
+        private static List<PinnedImageWindow> GetOpenPins()
+        {
+            return OpenPins.Where(pin => pin != null && pin.IsLoaded).ToList();
+        }
+
+        private static void SetAllToolbars(bool visible)
+        {
+            foreach (var pin in GetOpenPins())
+            {
+                pin.SetToolbarVisible(visible);
+            }
+        }
+
+        private static void SetAllOpacity(double value)
+        {
+            foreach (var pin in GetOpenPins())
+            {
+                pin.SetImageOpacity(value);
+            }
+        }
+
+        private static void CloseOtherPins(PinnedImageWindow current)
+        {
+            foreach (var pin in GetOpenPins())
+            {
+                if (!ReferenceEquals(pin, current))
+                {
+                    pin.Close();
+                }
+            }
+        }
+
+        private static void CloseAllPins()
+        {
+            foreach (var pin in GetOpenPins())
+            {
+                pin.Close();
+            }
         }
     }
 

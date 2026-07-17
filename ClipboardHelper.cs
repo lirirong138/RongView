@@ -8,7 +8,7 @@ using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Interop;
 
-namespace ImageViwer
+namespace RongView
 {
     internal static class ClipboardHelper
     {
