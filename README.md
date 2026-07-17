@@ -1,4 +1,4 @@
-# ImageViwer
+# 荣学长看图 / RongView
 
 A lightweight Windows image viewer inspired by ImageGlass.
 
@@ -32,26 +32,26 @@ powershell -ExecutionPolicy Bypass -File .\build.ps1
 Run:
 
 ```powershell
-.\dist\ImageViwer.exe
+.\dist\RongView.exe
 ```
 
 Open a file or folder directly:
 
 ```powershell
-.\dist\ImageViwer.exe "D:\Pictures"
+.\dist\RongView.exe "D:\Pictures"
 ```
 
-Register ImageViwer for local image files:
+Register RongView for local image files:
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File .\Register-ImageViwer.ps1
+powershell -ExecutionPolicy Bypass -File .\Register-RongView.ps1
 ```
 
-The registration script adds ImageViwer to "Open with", adds a right-click command, and sets the default only for extensions that do not already have a Windows `UserChoice` lock. On Windows 10/11, changing an existing default app usually requires one manual confirmation in Settings > Apps > Default apps > ImageViwer.
+The registration script adds 荣学长看图 (RongView) to "Open with", adds a right-click command, and sets the default only for extensions that do not already have a Windows `UserChoice` lock. On Windows 10/11, changing an existing default app usually requires one manual confirmation in Settings > Apps > Default apps > 荣学长看图 (RongView).
 
-### Windows PowerShell version
+### Legacy Windows PowerShell prototype
 
-This version uses Windows built-in WPF APIs and does not require compilation.
+This older prototype uses Windows built-in WPF APIs and does not require compilation. The maintained app is `RongView.exe`.
 
 Double-click `ImageViwer.bat`, or run:
 
