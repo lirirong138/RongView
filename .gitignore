@@ -1,8 +1,52 @@
-# dist/
 bin/
 obj/
+artifacts/
+dist/
+release/
+TestResults/
+coverage/
+
+# IDE and editor state
 .vs/
-.venv/
-__pycache__/
+.idea/
+.vscode/
 *.user
 *.suo
+*.userosscache
+*.sln.docstates
+
+# Local environments and caches
+.venv/
+venv/
+tools/internal/
+**/__pycache__/
+.pytest_cache/
+.cache/
+*.py[cod]
+
+# Generated binaries, packages, and logs
+*.exe
+*.pdb
+*.zip
+*.log
+
+# Temporary and OS-generated files
+*.tmp
+*.temp
+*.bak
+*.swp
+*~
+.DS_Store
+Thumbs.db
+
+# Local settings and secrets
+settings.ini
+.env
+.env.*
+!.env.example
+*.pfx
+*.p12
+*.pem
+*.key
+secrets.json
+credentials*.json

@@ -1,22 +1,68 @@
-# 荣学长看图 / RongView
+﻿# 荣学长看图 / RongView
 
-荣学长看图是一款 Windows 本地图片查看工具，支持图片浏览、截图标注、贴图参考、基础编辑和文件关联。
+荣学长看图是一款 Windows 本地图片查看工具，支持图片浏览（包括 PSD/PSB 合成预览）、截图标注、贴图参考、基础编辑和文件关联。
+
+当前构建版本：`1.0.6`。运行环境为 Windows 10/11 x64 与 .NET Framework 4.8。项目代码采用 MIT License。
 
 ## 主要功能
 
 - 打开单张图片或图片文件夹
 - 上一张、下一张、首页、末页导航
 - 适应窗口、实际大小、缩放和平移
-- 左旋、右旋、保存、另存为
-- 截图、截图标注、复制图片、复制路径
+- 左旋、右旋、水平镜像、保存、另存为
+- 截图、窗口/应用内面板自动识别、截图标注、复制图片、复制路径
 - 图片贴到屏幕，支持置顶、透明度和批量管理
 - 纯图片模式、全屏、窗口置顶
 - 深色/浅色主题和多种图片背景
+- 文件列表自然排序、时间排序、回收式虚拟化和目录实时刷新
+- 大图渐进解码；快速切图可取消旧任务，保存、缩放导出和贴图在后台处理
 - 简体中文、繁体中文、英文界面
 - 删除图片后支持 Ctrl+Z 撤销
 - 支持注册为 Windows 图片打开方式
 
+### 截图标注操作
+
+- 矩形、圆形、箭头、画笔、马赛克、文字工具用于连续绘制，可直接覆盖已有标注。
+- 点击选择工具或按 `V` 后，可以移动、缩放标注；双击文字重新编辑。空心图形仅边框可被选中。
+- `Ctrl+Z` / `Ctrl+Y` 撤销、重做新增、删除、移动、缩放、颜色、粗细、文字内容、字号和截图区域调整，保留最近 100 步。
+- 文字工具显示字号按钮，也可用 `Ctrl+滚轮` 调整字号；其他绘制工具用 `Ctrl+滚轮` 调整笔画粗细。
+- 绿色勾号、`Enter` 或 `Ctrl+C` 完成并复制；图钉贴图；复制或保存失败保留现场。右键取消当前动作，红色叉号退出（已有标注时确认放弃）。
+
+### 截图窗口识别
+
+- 移动鼠标时，默认选择光标下最深一层的有效窗口或应用内面板；Unity Editor 常见的 `Game`、`Scene` 等具备独立 Win32 子窗口句柄的区域可直接点选。
+- 在截图选择阶段，普通滚轮向上切到父级区域、向下切回子级区域；按住 `Alt` 临时选择整个应用窗口。`Ctrl + 滚轮` 仍用于调整标注画笔或文字大小。
+- 自动识别会过滤按钮、工具栏、透明悬浮层和重复包装窗口，并按父面板可见边界裁剪。完全自绘且没有独立子窗口句柄的区域仍可使用鼠标拖拽选择。
+
+### PSD / PSB 预览范围
+
+- PSD 与 PSB 仅用于读取文件中保存的合成图预览，不解析图层，也不回写 Photoshop 文档。
+- 当前支持 8/16 位灰度、RGB、CMYK 合成图的 Raw 与 RLE 数据。
+- 如果文件没有保存合成图，软件会提示在 Photoshop 中开启“最大兼容性”后重新保存。
+
+幻灯片可由工具栏播放按钮开启；设置 → 图片浏览新增“启用幻灯片快捷键”，默认关闭，预设 Space（空格）。手动启用并应用后，快捷键才可开始/停止播放；也可选择 F5–F9、Ctrl+Space 或 Shift+Space。勾选开关本身不会开始播放，快捷键仅在当前看图窗口生效，输入控件中不会触发。最小化、隐藏到托盘或重新打开文件/文件夹会停止；恢复窗口不会自动启动。GIF 的帧动画与文件之间的幻灯片切换独立。
+
+## 保存与格式边界
+
+- 没有编辑时“保存”不改写文件；同格式“另存为”原样复制，保留多帧、多页与元数据。
+- GIF 自动播放序列帧，支持透明背景、帧清除、逐帧时长和文件指定的循环次数；最小化/收进托盘时停止解码，恢复后重新播放未完成的动画。TIFF 多页仍只预览第一页。多帧文件禁止单帧编辑覆盖原文件，单帧导出须明确确认。
+- 旋转等编辑保存采用同目录临时文件和原子替换；编码失败、取消或检测到目标已变化时，不截断原文件。同格式保存保留可读元数据并修正方向标记；有损编码仍会重新压缩。
+- 切图等待期间不显示上一张图片，保存和删除不会使用尚未加载的图片。
+- 设置 → 图片格式支持可运行本机小样本测试，或选择实际文件检测，不上传图片。HEIC/HEIF/RAW 等依赖系统解码器；小样本成功不代表所有编码变体都支持。
+
+## 安装、升级与卸载
+
+解压完整发布包，双击 `Install-RongView.cmd`，默认安装到当前用户的 `%LOCALAPPDATA%\Programs\RongView`，无需管理员权限。也可直接运行包内 EXE 便携使用。不要只复制 EXE，图标和格式检测样本需要随程序保留。
+
+升级前关闭已安装版本，再从新包运行安装程序。旧目录保留为相邻的 `RongView.previous-时间-编号`，原目录中的额外文件也会保留。回退时关闭程序，将当前目录改名备份，再把旧版本目录改回 `RongView`。
+
+可在 Windows 已安装的应用中卸载，或运行安装目录的 `Uninstall-RongView.cmd`。只移除安装记录中的程序文件，保留图片、用户设置和旧版本备份。文件关联仍通过设置中的入口单独选择，安装不强改默认应用。
+
+当前发布包尚未进行代码签名，不能视为已通过商用发行认证；安装写入快捷方式和系统卸载列表的实机验收仍需在干净账户进行。
+
 ## 构建
+
+兼容构建（当前仓库无需额外 SDK）：
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\build.ps1
@@ -27,6 +73,28 @@ powershell -ExecutionPolicy Bypass -File .\build.ps1
 ```powershell
 .\dist\RongView.exe
 ```
+
+也可以使用 Visual Studio 打开 `RongView.sln`，选择 `Release | x64` 构建。
+
+第二阶段性能回归：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\tests\Test-Stage2.ps1
+```
+
+完整质量门（构建、性能回归、发布结构、标准工程构建和真实启动检查）：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\tests\Test-All.ps1 -RuntimeSmoke
+```
+
+## 发布包
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\build-release.ps1
+```
+
+产物位于 `release\RongView-1.0.6-win-x64.zip`，同时生成 ZIP 的 SHA-256 校验文件。发布包不包含源码、调试符号、日志或用户设置。
 
 ## 运行
 
@@ -45,8 +113,16 @@ powershell -ExecutionPolicy Bypass -File .\build.ps1
 注册图片文件关联：
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File .\Register-RongView.ps1
+powershell -ExecutionPolicy Bypass -File .\packaging\windows\Register-RongView.ps1
 ```
+
+取消 RongView 文件关联注册：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\packaging\windows\Unregister-RongView.ps1
+```
+
+取消注册脚本不会删除图片，也不会篡改 Windows 的 `UserChoice` 默认应用记录。
 
 ## 快捷键
 
@@ -54,6 +130,7 @@ powershell -ExecutionPolicy Bypass -File .\Register-RongView.ps1
 | --- | --- |
 | `Ctrl+O` | 打开图片 |
 | `Ctrl+Shift+O` | 打开文件夹 |
+| `Ctrl+,` | 打开设置 |
 | `Left` / `Right` | 上一张 / 下一张 |
 | `Up` / `Down` | 上一张 / 下一张 |
 | `PageUp` / `PageDown` | 上一张 / 下一张 |
@@ -62,11 +139,14 @@ powershell -ExecutionPolicy Bypass -File .\Register-RongView.ps1
 | `Ctrl+0` | 适应窗口 |
 | `Ctrl+1` | 实际大小 |
 | `[` / `]` | 左旋 / 右旋 |
+| `M` | 水平镜像 / 取消镜像 |
 | `Ctrl+S` | 保存 |
 | `Ctrl+Shift+S` | 另存为 |
 | `Ctrl+C` | 复制图片路径 |
 | `Ctrl+Z` | 撤销删除 |
 | `F11` / `Enter` | 全屏 |
-| `Space` | 播放 / 停止幻灯片 |
+| 可选幻灯片快捷键 | 默认关闭，启用后默认 `Space` 开始 / 停止 |
+| 工具栏播放按钮 | 手动开始 / 停止幻灯片（不依赖快捷键开关） |
 | `Delete` | 删除当前图片 |
+| `Shift+F10` / `Menu` | 打开图片功能菜单 |
 | `Esc` | 退出全屏或关闭 |
