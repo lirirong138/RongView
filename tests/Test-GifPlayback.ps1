@@ -26,6 +26,7 @@ Copy-Item -LiteralPath (Join-Path $root 'assets\icons') -Destination $out -Recur
 Copy-Item -LiteralPath (Join-Path $root 'assets\format-probes') -Destination $out -Recurse -Force
 $settings=Join-Path $out 'settings'; New-Item -ItemType Directory -Force $settings | Out-Null
 [IO.File]::WriteAllText((Join-Path $settings 'settings.ini'),"Language=zh-CN`nStartWithWindows=false`nMinimizeToTrayOnClose=false`n")
+Remove-Item -LiteralPath (Join-Path $settings 'browse-state.xml') -Force -ErrorAction SilentlyContinue
 $previous=$env:RONGVIEW_APPDATA
 try { $env:RONGVIEW_APPDATA=$settings; & $exe (Join-Path $root 'tests\assets\gif') | Tee-Object -FilePath (Join-Path $out 'results.txt'); if($LASTEXITCODE -ne 0) {throw 'Audit probes failed'} }
 finally { $env:RONGVIEW_APPDATA=$previous }

@@ -1,6 +1,7 @@
 ﻿param(
     [string]$Version,
-    [switch]$Preview
+    [switch]$Preview,
+    [switch]$UseExistingBuild
 )
 
 $ErrorActionPreference = "Stop"
@@ -16,9 +17,24 @@ if ([string]::IsNullOrWhiteSpace($Version)) {
 if ($Version -notmatch '^\d+\.\d+\.\d+([.-][0-9A-Za-z.-]+)?$') {
     throw "Version must use semantic version format, for example 1.0.0."
 }
+$sourceVersion = [regex]::Match((Get-Content -LiteralPath (Join-Path $root 'src\RongView\Properties\AssemblyInfo.cs') -Raw), 'AssemblyInformationalVersion\("([^"]+)"\)').Groups[1].Value
+if ($Version -ne $sourceVersion) { throw 'Set the version in AssemblyInfo.cs before building a release.' }
 
 $output = Join-Path $root $(if ($Preview) { 'artifacts\preview' } else { 'dist' })
-& (Join-Path $root "build.ps1") -Preview:$Preview
+if (-not $UseExistingBuild) { & (Join-Path $root "build.ps1") -Preview:$Preview }
+$build = Get-Content -LiteralPath (Join-Path $output 'build-info.json') -Raw | ConvertFrom-Json
+if ($Version -ne $build.version -or $Version -ne (Get-Item -LiteralPath (Join-Path $output 'RongView.exe')).VersionInfo.ProductVersion) {
+    throw 'Package version must match the compiled assembly and build record.'
+}
+foreach ($inputFile in $build.inputs) {
+    $inputPath = [IO.Path]::GetFullPath((Join-Path $root $inputFile.path))
+    if (-not $inputPath.StartsWith($root.TrimEnd('\')+'\', [StringComparison]::OrdinalIgnoreCase)) { throw 'Build input escapes workspace.' }
+    if ((Get-FileHash -LiteralPath $inputPath -Algorithm SHA256).Hash -ne $inputFile.sha256) { throw "Source changed since build: $($inputFile.path)" }
+}
+$currentInputs = @(@('src\RongView','src\Updater','assets','packaging\windows','licenses') | ForEach-Object {
+    Get-ChildItem -LiteralPath (Join-Path $root $_) -Recurse -File | Where-Object { $_.FullName -notmatch '[\\/](bin|obj)[\\/]' }
+} | ForEach-Object { $_.FullName.Substring($root.Length + 1).Replace('\','/') }) + @('scripts/build.ps1','docs/AUTO-UPDATE.md')
+if (Compare-Object @($build.inputs | ForEach-Object path | Sort-Object) @($currentInputs | Sort-Object)) { throw 'Build input file set changed. Rebuild before packaging.' }
 & (Join-Path $root "tests\Test-Stage2.ps1")
 & (Join-Path $root "tests\Test-Release.ps1") -PackageRoot $output
 
@@ -45,6 +61,11 @@ $manifest = [ordered]@{
     packageType = "portable-with-per-user-installer"
     codeSigning = "unsigned"
     builtAtUtc = [DateTime]::UtcNow.ToString("o")
+    buildId = $build.buildId
+    sourceCommit = $build.sourceCommit
+    sourceDirty = $build.sourceDirty
+    sourceSha256 = $build.sourceSha256
+    executableSha256 = $build.executableSha256
 }
 $manifest | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $packagePath "release-manifest.json") -Encoding UTF8
 
@@ -57,6 +78,14 @@ Set-Content -LiteralPath (Join-Path $packagePath "SHA256SUMS.txt") -Value $hashL
 
 & (Join-Path $root "tests\Test-Release.ps1") -PackageRoot $packagePath
 Compress-Archive -LiteralPath $packagePath -DestinationPath $zipPath -CompressionLevel Optimal
+$verifiedRoot = Join-Path $root ('artifacts\release-verification\' + $build.buildId)
+if (Test-Path -LiteralPath $verifiedRoot) { throw "Verification directory already exists: $verifiedRoot" }
+Expand-Archive -LiteralPath $zipPath -DestinationPath $verifiedRoot
+$expandedPackage = Join-Path $verifiedRoot $packageName
+& (Join-Path $root "tests\Test-Release.ps1") -PackageRoot $expandedPackage
+if ((Get-FileHash -LiteralPath (Join-Path $expandedPackage 'RongView.exe') -Algorithm SHA256).Hash -ne $build.executableSha256) {
+    throw 'Archive executable does not match the tested build.'
+}
 $zipHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $zipPath).Hash.ToLowerInvariant()
 Set-Content -LiteralPath $zipHashPath -Value "$zipHash  $($packageName).zip" -Encoding ASCII
 

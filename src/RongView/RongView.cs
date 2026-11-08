@@ -26,22 +26,15 @@ namespace RongView
 {
     public class AppEntry
     {
-        private static readonly string InstanceSuffix = GetInstanceSuffix();
-        internal static string InstancePipeName { get { return "RongView.SingleInstancePipe" + InstanceSuffix; } }
-        private static string GetInstanceSuffix()
-        {
-            var isolatedData = Environment.GetEnvironmentVariable("RONGVIEW_APPDATA");
-            if (string.IsNullOrWhiteSpace(isolatedData)) return "";
-            var identity = Path.GetFullPath(isolatedData).TrimEnd(Path.DirectorySeparatorChar).ToUpperInvariant();
-            using (var hash = System.Security.Cryptography.SHA256.Create())
-                return "." + BitConverter.ToString(hash.ComputeHash(System.Text.Encoding.UTF8.GetBytes(identity))).Replace("-", "").Substring(0, 24);
-        }
+        internal static string InstancePipeName { get { return SingleInstanceService.PipeName; } }
+
         private const string ShowMainWindowCommand = "__RONGVIEW_SHOW__";
 
         [STAThread]
         public static void Main(string[] args)
         {
             RongViewDiagnostics.Initialize();
+            if (UpdateBootstrap.HandlePendingRecovery()) return;
             AppDomain.CurrentDomain.UnhandledException += (sender, e) =>
             {
                 var exception = e.ExceptionObject as Exception;
@@ -54,7 +47,7 @@ namespace RongView
             };
 
             bool createdNew;
-            using (var mutex = new Mutex(true, @"Local\RongView.SingleInstance" + InstanceSuffix, out createdNew))
+            using (var mutex = SingleInstanceService.CreateMutex(out createdNew))
             {
                 if (!createdNew)
                 {
@@ -72,23 +65,15 @@ namespace RongView
 
         private static void SendArgsToExistingInstance(string[] args)
         {
-            try
-            {
-                using (var client = new NamedPipeClientStream(".", InstancePipeName, PipeDirection.Out))
-                {
-                    client.Connect(700);
-                    using (var writer = new StreamWriter(client))
-                    {
-                        writer.WriteLine(args != null && args.Length > 0 ? args[0] : ShowMainWindowCommand);
-                        writer.Flush();
-                    }
-                }
-            }
-            catch
-            {
-            }
+            string error;
+            if (SingleInstanceService.TryForward(args != null && args.Length > 0 ? args[0] : ShowMainWindowCommand, out error)) return;
+            Environment.ExitCode = 1;
+            var language = UiText.ReadSavedLanguage();
+            MessageBox.Show(UiText.Translate("无法联系已打开的看图窗口。请从任务栏或托盘打开它后重试；若仍无响应，请退出该窗口再重新打开。", language) +
+                "\n\n" + error, "RongView", MessageBoxButton.OK, MessageBoxImage.Warning);
         }
     }
+
 
     public partial class MainWindow : Window
     {
@@ -171,7 +156,6 @@ namespace RongView
         private Button sidebarToggleButton;
         private Button previousImageOverlayButton;
         private Button nextImageOverlayButton;
-        private Button mirrorButton;
         private readonly ScaleTransform mirror = new ScaleTransform(1, 1);
         private readonly RotateTransform rotate = new RotateTransform(0);
         private readonly TransformGroup imageLayoutTransform = new TransformGroup();
@@ -255,7 +239,7 @@ namespace RongView
         private bool updatingFolderSortBox;
         private bool reloadCurrentImageAfterFolderRefresh;
         private Point panStart;
-        private bool singleInstancePipeRunning;
+        private volatile bool singleInstancePipeRunning;
         private string settingsLoadWarning;
 
         public MainWindow(string[] args)
@@ -264,6 +248,9 @@ namespace RongView
             TrySetWindowIcon();
             InitializeLanguages();
             LoadSettings();
+            browseState = BrowseStateStore.Load(BrowseStatePath);
+            UiText.Language = currentLanguage;
+            InitializeWatcherRecovery();
             Title = GetAppDisplayName();
             Width = 1180;
             Height = 760;
@@ -274,11 +261,16 @@ namespace RongView
             Background = Brush("#111318");
             Focusable = true;
 
+            FontFamily = new FontFamily("Segoe UI");
+            UseLayoutRounding = true;
             BuildUi();
             BindEvents();
             InitializeTrayIcon();
             ApplySettingsToUi(false);
+            InitializeBrowserMemory();
+            InitializeUpdates();
             pendingDelete = DeletedImageStore.LoadLatest(PendingDeleteFolder);
+            UpdateCommandStates();
             if (pendingDelete != null) statusText.Text = UX("检测到可恢复的删除，按 Ctrl+Z 恢复。", "A deleted image can be recovered with Ctrl+Z.");
             if (!string.IsNullOrWhiteSpace(settingsLoadWarning)) statusText.Text = settingsLoadWarning;
 
@@ -297,12 +289,10 @@ namespace RongView
                 var startupPath = args[0];
                 Loaded += (sender, e) =>
                 {
-                    if (File.Exists(startupPath) || Directory.Exists(startupPath))
-                    {
-                        OpenPath(Path.GetFullPath(startupPath));
-                    }
+                    OpenExternalPath(startupPath);
                 };
             }
+            else Loaded += (sender, e) => RestoreBrowserSession();
         }
 
         private void TrySetWindowIcon()
@@ -335,7 +325,7 @@ namespace RongView
                 {"FitToWindow", "适应窗口 (Ctrl+0)"}, {"ActualSize", "实际大小 (Ctrl+1)"},
                 {"ZoomOut", "缩小 (-)"}, {"ZoomIn", "放大 (+)"},
                 {"RotateLeft", "左旋 ([)"}, {"RotateRight", "右旋 (])"}, {"Mirror", "水平镜像 (M)"}, {"UndoMirror", "取消水平镜像 (M)"},
-                {"Save", "保存 (Ctrl+S)"}, {"SaveAs", "另存为 (Ctrl+Shift+S)"}, {"Screenshot", "截图 (Ctrl+Shift+C)"},
+                {"Save", "保存 (Ctrl+S)"}, {"SaveAs", "另存为 (Ctrl+Shift+S)"}, {"Print", "打印 (Ctrl+P)"}, {"Screenshot", "截图 (Ctrl+Shift+C)"},
                 {"Slideshow", "幻灯片（点击播放）"}, {"DeleteImage", "删除图片 (Delete)"},
                 {"CopyPath", "复制路径"}, {"Language", "语言"}, {"ImageOnly", "纯图片模式 (B)"},
                 {"AlwaysOnTop", "窗口置顶 (T)"}, {"Fullscreen", "全屏 (F11)"},
@@ -356,7 +346,7 @@ namespace RongView
                 {"PinImageContext", "贴到屏幕"}, {"ImagePinned", "图片已贴到屏幕"},
                 {"ExitImageOnly", "退出纯图片模式"}, {"FitContext", "适应窗口"}, {"ActualContext", "实际大小"},
                 {"RotateLeftContext", "左旋"}, {"RotateRightContext", "右旋"}, {"MirrorContext", "水平镜像"}, {"SaveContext", "保存"},
-                {"SaveAsContext", "另存为..."}, {"ScreenshotContext", "截图..."}, {"CopyPathContext", "复制路径"}, {"AlwaysOnTopContext", "窗口置顶"},
+                {"SaveAsContext", "另存为..."}, {"PrintContext", "打印..."}, {"ScreenshotContext", "截图..."}, {"CopyPathContext", "复制路径"}, {"AlwaysOnTopContext", "窗口置顶"},
                 {"ExitFullscreen", "退出全屏"}, {"Close", "关闭"}, {"ImageOnlyOn", "纯图片模式已开启"},
                 {"ImageOnlyOff", "纯图片模式已关闭"}, {"AlwaysOnTopOn", "已置顶"}, {"AlwaysOnTopOff", "已取消置顶"},
                 {"DeleteConfirm", "删除这张图片？"}, {"DeleteFailed", "删除失败："}, {"NoImages", "没有图片"},
@@ -388,6 +378,8 @@ namespace RongView
                 {"OpenDefaultApps", "Windows 默认应用"}, {"AssociationSelectionCount", "已选择 {0} 个格式"},
                 {"OpenLogFolder", "打开诊断日志"}, {"CopyDiagnostics", "复制诊断信息"}, {"DiagnosticsCopied", "诊断信息已复制"}, {"Diagnostics", "诊断"},
                 {"TransformMenu", "变换"}, {"MoreActionsMenu", "更多操作"}, {"WindowMenu", "窗口"},
+                {"PrintingImage", "正在准备打印..."}, {"PrintSubmitted", "图片已发送到打印机"}, {"PrintFailed", "打印失败："},
+                {"NoPrinters", "系统未检测到可用打印机。请先在 Windows 中添加打印机，或启用 Microsoft Print to PDF。"},
                 {"UnsupportedSave", "此格式不能直接保存。请使用另存为并选择 PNG、JPEG、BMP、GIF、TIFF 或 WDP。"}
             };
 
@@ -399,7 +391,7 @@ namespace RongView
                 {"FitToWindow", "Fit to window (Ctrl+0)"}, {"ActualSize", "Actual size (Ctrl+1)"},
                 {"ZoomOut", "Zoom out (-)"}, {"ZoomIn", "Zoom in (+)"},
                 {"RotateLeft", "Rotate left ([)"}, {"RotateRight", "Rotate right (])"}, {"Mirror", "Mirror horizontally (M)"}, {"UndoMirror", "Undo horizontal mirror (M)"},
-                {"Save", "Save (Ctrl+S)"}, {"SaveAs", "Save as (Ctrl+Shift+S)"}, {"Screenshot", "Screenshot (Ctrl+Shift+C)"},
+                {"Save", "Save (Ctrl+S)"}, {"SaveAs", "Save as (Ctrl+Shift+S)"}, {"Print", "Print (Ctrl+P)"}, {"Screenshot", "Screenshot (Ctrl+Shift+C)"},
                 {"Slideshow", "Slideshow (click to play)"}, {"DeleteImage", "Delete image (Delete)"},
                 {"CopyPath", "Copy path"}, {"Language", "Language"}, {"ImageOnly", "Image-only mode (B)"},
                 {"AlwaysOnTop", "Always on top (T)"}, {"Fullscreen", "Fullscreen (F11)"},
@@ -420,7 +412,7 @@ namespace RongView
                 {"PinImageContext", "Pin image to screen"}, {"ImagePinned", "Image pinned to screen"},
                 {"ExitImageOnly", "Exit image-only mode"}, {"FitContext", "Fit to window"}, {"ActualContext", "Actual size"},
                 {"RotateLeftContext", "Rotate left"}, {"RotateRightContext", "Rotate right"}, {"MirrorContext", "Mirror horizontally"}, {"SaveContext", "Save"},
-                {"SaveAsContext", "Save as..."}, {"ScreenshotContext", "Screenshot..."}, {"CopyPathContext", "Copy path"}, {"AlwaysOnTopContext", "Always on top"},
+                {"SaveAsContext", "Save as..."}, {"PrintContext", "Print..."}, {"ScreenshotContext", "Screenshot..."}, {"CopyPathContext", "Copy path"}, {"AlwaysOnTopContext", "Always on top"},
                 {"ExitFullscreen", "Exit fullscreen"}, {"Close", "Close"}, {"ImageOnlyOn", "Image-only mode on"},
                 {"ImageOnlyOff", "Image-only mode off"}, {"AlwaysOnTopOn", "Always on top"}, {"AlwaysOnTopOff", "Always on top off"},
                 {"DeleteConfirm", "Delete this image?"}, {"DeleteFailed", "Delete failed:"}, {"NoImages", "No images"},
@@ -452,6 +444,8 @@ namespace RongView
                 {"OpenDefaultApps", "Windows default apps"}, {"AssociationSelectionCount", "{0} formats selected"},
                 {"OpenLogFolder", "Open diagnostic log"}, {"CopyDiagnostics", "Copy diagnostics"}, {"DiagnosticsCopied", "Diagnostics copied"}, {"Diagnostics", "Diagnostics"},
                 {"TransformMenu", "Transform"}, {"MoreActionsMenu", "More actions"}, {"WindowMenu", "Window"},
+                {"PrintingImage", "Preparing to print..."}, {"PrintSubmitted", "Image sent to printer"}, {"PrintFailed", "Printing failed:"},
+                {"NoPrinters", "No printer is available. Add a printer in Windows or enable Microsoft Print to PDF first."},
                 {"UnsupportedSave", "This format cannot be saved directly. Use Save As and choose PNG, JPEG, BMP, GIF, TIFF, or WDP."}
             };
 
@@ -462,7 +456,7 @@ namespace RongView
             zhTw["FitToWindow"] = "適應視窗 (Ctrl+0)"; zhTw["ActualSize"] = "實際大小 (Ctrl+1)";
             zhTw["ZoomOut"] = "縮小 (-)"; zhTw["ZoomIn"] = "放大 (+)";
             zhTw["RotateLeft"] = "左旋 ([)"; zhTw["RotateRight"] = "右旋 (])"; zhTw["Mirror"] = "水平鏡像 (M)"; zhTw["UndoMirror"] = "取消水平鏡像 (M)";
-            zhTw["Save"] = "儲存 (Ctrl+S)"; zhTw["SaveAs"] = "另存新檔 (Ctrl+Shift+S)"; zhTw["Screenshot"] = "截圖 (Ctrl+Shift+C)";
+            zhTw["Save"] = "儲存 (Ctrl+S)"; zhTw["SaveAs"] = "另存新檔 (Ctrl+Shift+S)"; zhTw["Print"] = "列印 (Ctrl+P)"; zhTw["Screenshot"] = "截圖 (Ctrl+Shift+C)";
             zhTw["Slideshow"] = "投影片播放（點擊播放）"; zhTw["DeleteImage"] = "刪除圖片 (Delete)";
             zhTw["CopyPath"] = "複製路徑"; zhTw["Language"] = "語言"; zhTw["ImageOnly"] = "純圖片模式 (B)";
             zhTw["AlwaysOnTop"] = "視窗置頂 (T)"; zhTw["Fullscreen"] = "全螢幕 (F11)";
@@ -483,7 +477,7 @@ namespace RongView
             zhTw["PinImageContext"] = "釘選到螢幕"; zhTw["ImagePinned"] = "圖片已釘選到螢幕";
             zhTw["ExitImageOnly"] = "退出純圖片模式"; zhTw["FitContext"] = "適應視窗"; zhTw["ActualContext"] = "實際大小";
             zhTw["RotateLeftContext"] = "左旋"; zhTw["RotateRightContext"] = "右旋"; zhTw["MirrorContext"] = "水平鏡像"; zhTw["SaveContext"] = "儲存";
-            zhTw["SaveAsContext"] = "另存新檔..."; zhTw["ScreenshotContext"] = "截圖..."; zhTw["CopyPathContext"] = "複製路徑"; zhTw["AlwaysOnTopContext"] = "視窗置頂";
+            zhTw["SaveAsContext"] = "另存新檔..."; zhTw["PrintContext"] = "列印..."; zhTw["ScreenshotContext"] = "截圖..."; zhTw["CopyPathContext"] = "複製路徑"; zhTw["AlwaysOnTopContext"] = "視窗置頂";
             zhTw["ExitFullscreen"] = "退出全螢幕"; zhTw["Close"] = "關閉"; zhTw["ImageOnlyOn"] = "純圖片模式已開啟";
             zhTw["ImageOnlyOff"] = "純圖片模式已關閉"; zhTw["AlwaysOnTopOn"] = "已置頂"; zhTw["AlwaysOnTopOff"] = "已取消置頂";
             zhTw["DeleteConfirm"] = "刪除這張圖片？"; zhTw["DeleteFailed"] = "刪除失敗："; zhTw["NoImages"] = "沒有圖片";
@@ -516,6 +510,8 @@ namespace RongView
             zhTw["OpenDefaultApps"] = "Windows 預設應用程式"; zhTw["AssociationSelectionCount"] = "已選擇 {0} 個格式";
             zhTw["OpenLogFolder"] = "開啟診斷記錄"; zhTw["CopyDiagnostics"] = "複製診斷資訊"; zhTw["DiagnosticsCopied"] = "診斷資訊已複製"; zhTw["Diagnostics"] = "診斷";
             zhTw["TransformMenu"] = "變換"; zhTw["MoreActionsMenu"] = "更多操作"; zhTw["WindowMenu"] = "視窗";
+            zhTw["PrintingImage"] = "正在準備列印..."; zhTw["PrintSubmitted"] = "圖片已傳送到印表機"; zhTw["PrintFailed"] = "列印失敗：";
+            zhTw["NoPrinters"] = "系統未偵測到可用印表機。請先在 Windows 中新增印表機，或啟用 Microsoft Print to PDF。";
             zhTw["UnsupportedSave"] = "此格式不能直接儲存。請使用另存新檔並選擇 PNG、JPEG、BMP、GIF、TIFF 或 WDP。";
             languages["zh-TW"] = zhTw;
             ApplyBrandLanguageOverrides();
@@ -649,7 +645,7 @@ namespace RongView
 
         private string UX(string chinese, string english)
         {
-            return currentLanguage == "en-US" ? english : chinese;
+            return currentLanguage == "en-US" ? english : UiText.Translate(chinese, currentLanguage);
         }
 
         private async void ShowFormatSupportWindow()
@@ -738,6 +734,7 @@ namespace RongView
                         }
                     }
                     else if (key == "StartWithImageList") startWithImageList = value == "true";
+                    else if (key == "AlwaysShowNavigation") alwaysShowNavigation = value == "true";
                     else if (key == "StartAlwaysOnTop") startAlwaysOnTop = value == "true";
                     else if (key == "OpenImageOnlyOnOpen") openImageOnlyOnOpen = value == "true";
                     else if (key == "StartWithWindows") startWithWindows = value == "true";
@@ -770,7 +767,7 @@ namespace RongView
 
         private void TryMigrateLegacySettings()
         {
-            if (File.Exists(SettingsPath)) return;
+            if (File.Exists(SettingsPath) || !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("RONGVIEW_APPDATA"))) return;
 
             var localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
             var legacyPaths = new[]
@@ -808,6 +805,7 @@ namespace RongView
                     "Language=" + currentLanguage,
                     "DefaultZoomMode=" + defaultZoomMode,
                     "BackgroundMode=" + backgroundMode,
+                    "AlwaysShowNavigation=" + alwaysShowNavigation.ToString().ToLowerInvariant(),
                     "AppTheme=" + appTheme,
                     "FolderSortMode=" + folderSortMode,
                     "AssociationExtensions=" + string.Join(";", selectedAssociationExtensions.OrderBy(ext => ext, StringComparer.OrdinalIgnoreCase).ToArray()),
@@ -851,7 +849,7 @@ namespace RongView
 
         private void ApplySettingsToUi(bool updateStatus)
         {
-            UpdateFolderSortBoxSelection();
+            RefreshLanguageUi();
             ApplyThemeToUi();
             ApplyBackgroundMode();
             alwaysOnTop = startAlwaysOnTop;
@@ -1016,59 +1014,7 @@ namespace RongView
             return appTheme == "Light";
         }
 
-        private string ThemeHex(string role)
-        {
-            var light = IsLightTheme();
-            switch (role)
-            {
-                case "Window": return light ? "#F7F8F8" : "#111318";
-                case "Surface": return light ? "#FFFFFF" : "#171A20";
-                case "SurfaceAlt": return light ? "#F2F4F4" : "#14171C";
-                case "Panel": return light ? "#F7F8F8" : "#15181D";
-                case "PanelAlt": return light ? "#FFFFFF" : "#12151A";
-                case "Border": return light ? "#D8DCDE" : "#2A3038";
-                case "Text": return light ? "#202326" : "#E7EAEF";
-                case "SectionText": return light ? "#292D31" : "#DCE1E8";
-                case "MutedText": return light ? "#697078" : "#98A1AC";
-                case "Icon": return light ? "#515860" : "#ADB4BE";
-                case "IconHover": return light ? "#202326" : "#F1F3F6";
-                case "IconPressed": return light ? "#101214" : "#FFFFFF";
-                case "Hover": return light ? "#EEF1F1" : "#20252C";
-                case "Pressed": return light ? "#E4E8E7" : "#272D36";
-                case "Separator": return light ? "#DDE0E1" : "#292E36";
-                case "MenuSurface": return light ? "#FFFFFF" : "#181B21";
-                case "MenuBorder": return light ? "#D4D8DA" : "#343A43";
-                case "MenuHover": return light ? "#EDF3F1" : "#242B32";
-                case "MenuShortcut": return light ? "#747B83" : "#98A2AD";
-                case "Danger": return light ? "#C93645" : "#FF6B78";
-                case "Input": return light ? "#FFFFFF" : "#1A1E24";
-                case "Button": return light ? "#FFFFFF" : "#20252C";
-                case "ButtonBorder": return light ? "#CDD2D4" : "#343B45";
-                case "Selection": return light ? "#E6F1EE" : "#26332F";
-                case "SelectionHover": return light ? "#EFF5F3" : "#1D2724";
-                case "Accent": return light ? "#2FA17F" : "#4FC5A3";
-                case "AccentHover": return light ? "#258B6D" : "#68D2B5";
-                case "AccentPressed": return light ? "#23785F" : "#36A786";
-                case "AccentText": return light ? "#FFFFFF" : "#071A14";
-                case "Focus": return light ? "#2FA17F" : "#6AD8BA";
-                case "CheckBoxSurface": return light ? "#FFFFFF" : "#15191F";
-                case "CheckBoxBorder": return light ? "#929AA2" : "#606A76";
-                case "CheckBoxHoverSurface": return light ? "#F1F7F5" : "#1C2927";
-                case "CheckBoxHoverBorder": return light ? "#3F9178" : "#7EDCC2";
-                case "CheckMark": return light ? "#FFFFFF" : "#071A14";
-                case "ScrollThumb": return light ? "#AEB4B8" : "#59636E";
-                case "ScrollThumbHover": return light ? "#858D94" : "#7A8693";
-                case "CheckerBase": return light ? "#F7F8F8" : "#181C21";
-                case "CheckerCell": return light ? "#E9ECEC" : "#22272E";
-                case "NavigationSurface": return light ? "#F2F7F8F9" : "#E01B1F25";
-                case "NavigationSurfaceHover": return light ? "#FCFFFFFF" : "#F4262C34";
-                case "NavigationBorder": return light ? "#B5B8C0C7" : "#806A7480";
-                case "NavigationBorderHover": return light ? "#D08E99A4" : "#B096A1AE";
-                case "NavigationGlyph": return light ? "#5D6670" : "#D7DDE5";
-                case "NavigationGlyphHover": return light ? "#22282E" : "#FFFFFF";
-                default: return light ? "#202326" : "#E7EAEF";
-            }
-        }
+        private string ThemeHex(string role) { return ViewerUiTheme.Hex(IsLightTheme(), role); }
 
         private Brush ThemeBrush(string role)
         {
@@ -1106,6 +1052,8 @@ namespace RongView
             UpdateMirrorButtonState();
             ApplyEmptyStateTheme(emptyState);
             ApplyImageNavigationTheme();
+            UpdateInteractionTheme();
+            UpdateBrowserTheme();
             ApplyWindowChrome();
         }
 
@@ -1180,6 +1128,19 @@ namespace RongView
             style.Setters.Add(new Setter(Control.PaddingProperty, new Thickness(7, 5, 7, 5)));
             style.Setters.Add(new Setter(Control.HorizontalContentAlignmentProperty, HorizontalAlignment.Stretch));
 
+            var frame = new FrameworkElementFactory(typeof(Border));
+            frame.SetValue(Border.CornerRadiusProperty, new CornerRadius(5));
+            frame.SetValue(Border.BorderThicknessProperty, new Thickness(1));
+            frame.SetBinding(Border.BackgroundProperty, new Binding("Background") { RelativeSource = RelativeSource.TemplatedParent });
+            frame.SetBinding(Border.BorderBrushProperty, new Binding("BorderBrush") { RelativeSource = RelativeSource.TemplatedParent });
+            frame.SetBinding(Border.PaddingProperty, new Binding("Padding") { RelativeSource = RelativeSource.TemplatedParent });
+            var presenter = new FrameworkElementFactory(typeof(ContentPresenter));
+            presenter.SetBinding(ContentPresenter.ContentProperty, new Binding("Content") { RelativeSource = RelativeSource.TemplatedParent });
+            presenter.SetBinding(ContentPresenter.ContentTemplateProperty, new Binding("ContentTemplate") { RelativeSource = RelativeSource.TemplatedParent });
+            presenter.SetValue(FrameworkElement.HorizontalAlignmentProperty, HorizontalAlignment.Stretch);
+            frame.AppendChild(presenter); style.Setters.Add(new Setter(Control.TemplateProperty, new ControlTemplate(typeof(ListBoxItem)) { VisualTree = frame }));
+            style.Setters.Add(new Setter(Control.BorderBrushProperty, Brushes.Transparent));
+
             var hover = new Trigger { Property = UIElement.IsMouseOverProperty, Value = true };
             hover.Setters.Add(new Setter(Control.BackgroundProperty, ThemeBrush("SelectionHover")));
             style.Triggers.Add(hover);
@@ -1188,6 +1149,8 @@ namespace RongView
             selected.Setters.Add(new Setter(Control.BackgroundProperty, ThemeBrush("Selection")));
             selected.Setters.Add(new Setter(Control.ForegroundProperty, ThemeBrush("Text")));
             style.Triggers.Add(selected);
+            var focused = new Trigger { Property = UIElement.IsKeyboardFocusWithinProperty, Value = true };
+            focused.Setters.Add(new Setter(Control.BorderBrushProperty, ThemeBrush("Focus"))); style.Triggers.Add(focused);
             return style;
         }
 
@@ -1207,23 +1170,20 @@ namespace RongView
 
         private void ApplyBackgroundMode()
         {
-            var color = "#13161B";
+            var color = IsLightTheme() ? "#ECEFF1" : "#101318";
             if (backgroundMode == "Black") color = "#000000";
             else if (backgroundMode == "White") color = "#FFFFFF";
             else if (backgroundMode == "Light") color = "#EEF2F7";
             else if (backgroundMode == "Gray") color = "#24282F";
-            Brush brush;
-            if (backgroundMode == "Transparent") brush = Brushes.Transparent;
-            else if (backgroundMode == "Grid") brush = CreateCheckerBrush();
-            else brush = Brush(color);
-            if (!imageOnlyMode)
-            {
-                Background = brush;
-                rootPanel.Background = brush;
-                mainGrid.Background = brush;
-                viewer.Background = brush;
-                imageHost.Background = brush;
-            }
+            else if (backgroundMode == "Dark") color = "#13161B";
+            var checker = backgroundMode == "Grid" || backgroundMode == "CanvasGrid";
+            imageMat.Background = checker ? CreateCheckerBrush() : null;
+            imageMat.Visibility = checker && bitmap != null && !imageLoading && !imageOnlyMode ? Visibility.Visible : Visibility.Collapsed;
+            if (imageOnlyMode) return;
+            var brush = backgroundMode == "Transparent" ? Brushes.Transparent :
+                backgroundMode == "CanvasGrid" && bitmap != null ? CreateCheckerBrush() : Brush(color);
+            Background = brush; rootPanel.Background = brush; mainGrid.Background = brush;
+            viewer.Background = brush; imageHost.Background = brush;
         }
 
         private Brush CreateCheckerBrush()
@@ -1260,60 +1220,8 @@ namespace RongView
             DockPanel.SetDock(toolbarBorder, Dock.Top);
             rootPanel.Children.Add(toolbarBorder);
 
-            var toolbarGrid = new Grid();
-            toolbarGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            toolbarGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            toolbarBorder.Child = toolbarGrid;
-
-            var leftTools = new WrapPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-            toolbarGrid.Children.Add(leftTools);
-
-            sidebarToggleButton = AddSvgIconButton(leftTools, "列表侧边栏", T("ShowImageList"), (s, e) => ToggleSidebar());
-            AddToolbarSeparator(leftTools);
-            AddSvgIconButton(leftTools, "打开", T("OpenImage"), (s, e) => ChooseImage());
-            AddSvgIconButton(leftTools, "打开文件夹", T("OpenFolder"), (s, e) => ChooseFolder());
-            AddSvgIconButton(leftTools, "保存", T("Save"), (s, e) => SaveCurrent());
-            AddSvgIconButton(leftTools, "另存为", T("SaveAs"), (s, e) => SaveAs());
-            AddToolbarSeparator(leftTools);
-            AddSvgIconButton(leftTools, "上一个", T("PreviousImage"), (s, e) => PreviousImage());
-            AddSvgIconButton(leftTools, "下一个", T("NextImage"), (s, e) => NextImage());
-            slideshowButton = AddSvgIconButton(leftTools, "播放", SlideshowToolTip(), (s, e) => ToggleSlideshow());
-            slideshowButton.Focusable = false;
-            AddToolbarSeparator(leftTools);
-            AddSvgIconButton(leftTools, "缩小", T("ZoomOut"), (s, e) => SetZoom(zoom / 1.15));
-            AddSvgIconButton(leftTools, "放大", T("ZoomIn"), (s, e) => SetZoom(zoom * 1.15));
-            AddSvgIconButton(leftTools, "适应屏幕", T("FitToWindow"), (s, e) => FitImage());
-            AddSvgIconButton(leftTools, "1：1", T("ActualSize"), (s, e) => ActualSize());
-            AddToolbarSeparator(leftTools);
-            AddSvgIconButton(leftTools, "逆时针旋转", T("RotateLeft"), (s, e) => RotateLeft());
-            AddSvgIconButton(leftTools, "顺时针旋转", T("RotateRight"), (s, e) => RotateRight());
-            mirrorButton = AddSvgIconButton(leftTools, "镜像", T("Mirror"), (s, e) => ToggleMirror());
-            AddSvgIconButton(leftTools, "复制", T("CopyImage"), (s, e) => CopyCurrentImage());
-
-            var rightTools = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center };
-            Grid.SetColumn(rightTools, 1);
-            toolbarGrid.Children.Add(rightTools);
-            AddSvgIconButton(rightTools, "截图", T("Screenshot"), (s, e) => CaptureScreenshot());
-            AddSvgIconButton(rightTools, "纯图片模式", T("ImageOnly"), (s, e) => ToggleImageOnlyMode());
-            AddSvgIconButton(rightTools, "置顶", T("AlwaysOnTop"), (s, e) => ToggleAlwaysOnTop());
-            AddSvgIconButton(rightTools, "全屏", T("Fullscreen"), (s, e) => ToggleFullScreen());
-            AddToolbarSeparator(rightTools);
-            AddSvgIconButton(rightTools, "切换语言", T("Language"), (s, e) => ShowLanguageMenu());
-            AddSvgIconButton(rightTools, "设置", T("Settings"), (s, e) => ShowSettingsWindow());
-
-            statusBorder.Background = ThemeBrush("SurfaceAlt");
-            statusBorder.BorderBrush = ThemeBrush("Border");
-            statusBorder.BorderThickness = new Thickness(0, 1, 0, 0);
-            statusBorder.CornerRadius = new CornerRadius(0);
-            statusBorder.Padding = new Thickness(14, 5, 14, 5);
-            statusBorder.Margin = new Thickness(0);
-            DockPanel.SetDock(statusBorder, Dock.Bottom);
-            rootPanel.Children.Add(statusBorder);
-            statusText.Text = T("Ready");
-            statusText.Foreground = ThemeBrush("MutedText");
-            statusText.FontFamily = new FontFamily("Segoe UI");
-            statusText.FontSize = 12;
-            statusBorder.Child = statusText;
+            BuildCompactToolbar();
+            BuildStatusAndFeedback();
 
             sidebarColumn.Width = new GridLength(0);
             mainGrid.ColumnDefinitions.Add(sidebarColumn);
@@ -1335,6 +1243,7 @@ namespace RongView
             folderText.TextTrimming = TextTrimming.CharacterEllipsis;
             DockPanel.SetDock(folderText, Dock.Top);
             sideDock.Children.Add(folderText);
+            BuildBrowserSearch(sideDock);
 
             folderSortBox.Height = 30;
             folderSortBox.Margin = new Thickness(10, 0, 10, 8);
@@ -1352,10 +1261,7 @@ namespace RongView
             UpdateFolderSortBoxSelection();
 
             ConfigureText(infoText, T("OpenImageToBegin"), ThemeHex("MutedText"));
-            infoText.Padding = new Thickness(12);
-            infoText.LineHeight = 21;
-            DockPanel.SetDock(infoText, Dock.Bottom);
-            sideDock.Children.Add(infoText);
+            BuildBrowserFooter(sideDock);
 
             fileList.Background = ThemeBrush("PanelAlt");
             fileList.Foreground = ThemeBrush("Text");
@@ -1367,7 +1273,7 @@ namespace RongView
             VirtualizingPanel.SetVirtualizationMode(fileList, VirtualizationMode.Recycling);
             ScrollViewer.SetCanContentScroll(fileList, true);
             ScrollViewer.SetIsDeferredScrollingEnabled(fileList, true);
-            sideDock.Children.Add(fileList);
+            ConfigureBrowserList(sideDock);
 
             viewer.Background = CreateCheckerBrush();
             viewer.Margin = new Thickness(0);
@@ -1415,6 +1321,7 @@ namespace RongView
             image.RenderTransformOrigin = new Point(0.5, 0.5);
             Panel.SetZIndex(image, 1);
             imageHost.Children.Add(image);
+            InitializeImageMat();
             Panel.SetZIndex(emptyState, 2);
             UpdateEmptyStateVisibility();
         }
@@ -1441,6 +1348,7 @@ namespace RongView
                 button.Content = icon;
             }
             button.Click += handler;
+            RegisterAction(button, tooltip);
             return button;
         }
 
@@ -1516,8 +1424,9 @@ namespace RongView
         private void UpdateImageNavigationVisibility()
         {
             if (imageNavigationOverlay == null) return;
-            var show = bitmap != null && files.Count > 1 && !fullscreen && !imageOnlyMode;
+            var show = bitmap != null && CanBrowseImages && !fullscreen && !imageOnlyMode;
             imageNavigationOverlay.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+            UpdateCommandStates();
         }
 
         private void BuildEmptyState()
@@ -1548,6 +1457,7 @@ namespace RongView
                 Margin = new Thickness(0, 0, 0, 8)
             };
             panel.Children.Add(title);
+            RememberText(title, title.Text);
 
             var subtitle = new TextBlock
             {
@@ -1561,6 +1471,7 @@ namespace RongView
                 Margin = new Thickness(0, 0, 0, 22)
             };
             panel.Children.Add(subtitle);
+            RememberText(subtitle, subtitle.Text);
 
             var actions = new StackPanel
             {
@@ -1591,18 +1502,13 @@ namespace RongView
             };
             button.Click += handler;
             ApplyEmptyStateButtonTheme(button);
+            RememberText(button, text);
             return button;
         }
 
         private void BindEvents()
         {
-            fileList.SelectionChanged += (sender, e) =>
-            {
-                if (fileList.SelectedIndex >= 0 && fileList.SelectedIndex != currentIndex)
-                {
-                    ShowImage(fileList.SelectedIndex);
-                }
-            };
+            fileList.SelectionChanged += OnBrowserSelectionChanged;
 
             viewer.SizeChanged += (sender, e) =>
             {
@@ -1658,6 +1564,9 @@ namespace RongView
             Closing += OnWindowClosing;
             Closed += (sender, e) =>
             {
+                windowClosed = true;
+                watcherRetryTimer.Stop();
+                StopInstancePipe();
                 StopSlideshow();
                 StopGifPlayback();
                 appLifetimeCancellation.Cancel();
@@ -1737,6 +1646,11 @@ namespace RongView
             return key == screenshotHotkeyKey && modifiers == screenshotHotkeyModifiers;
         }
 
+        private static bool IsPrintShortcut(Key key, ModifierKeys modifiers)
+        {
+            return key == Key.P && modifiers == ModifierKeys.Control;
+        }
+
         private void InitializeTrayIcon()
         {
             if (trayIcon != null) return;
@@ -1763,15 +1677,17 @@ namespace RongView
             trayIcon.Visible = minimizeToTrayOnClose;
             var menu = new Forms.ContextMenuStrip();
             menu.Items.Add(T("TrayShow"), null, (sender, e) => ShowFromTray());
-            menu.Items.Add("设置", null, (sender, e) => ShowSettingsFromTray());
+            menu.Items.Add(T("Settings"), null, (sender, e) => ShowSettingsFromTray());
             menu.Items.Add(new Forms.ToolStripSeparator());
-            menu.Items.Add("全屏截图", null, (sender, e) => CaptureFullScreenToPin());
-            menu.Items.Add("自定义截图", null, (sender, e) => CaptureScreenshot());
-            var hotkeyItem = menu.Items.Add("当前截图快捷键：" + FormatScreenshotHotkey());
+            menu.Items.Add(UX("全屏截图", "Full-screen screenshot"), null, (sender, e) => CaptureFullScreenToPin());
+            menu.Items.Add(UX("自定义截图", "Capture region"), null, (sender, e) => CaptureScreenshot());
+            var hotkeyItem = menu.Items.Add(UX("当前截图快捷键：", "Screenshot shortcut: ") + FormatScreenshotHotkey());
             hotkeyItem.Enabled = false;
             menu.Items.Add(new Forms.ToolStripSeparator());
             menu.Items.Add(T("TrayExit"), null, (sender, e) => ExitFromTray());
+            var oldMenu = trayIcon.ContextMenuStrip;
             trayIcon.ContextMenuStrip = menu;
+            if (oldMenu != null) oldMenu.Dispose();
         }
 
         private void ShowFromTray()
@@ -1787,15 +1703,20 @@ namespace RongView
 
         private void EnsureMainWindowVisible()
         {
-            if (imageOnlyMode) return;
             ShowInTaskbar = true;
-            WindowState = WindowState.Normal;
+            if (WindowState == WindowState.Minimized)
+                WindowState = WindowState.Normal;
             if (!IsVisible)
             {
                 Show();
             }
+            var handle = new WindowInteropHelper(this).Handle;
+            // A hide triggered during minimization can leave the native window
+            // iconic even when WPF reports Normal. Restore its actual state too.
+            if (NativeMethods.IsIconic(handle))
+                NativeMethods.ShowWindow(handle, 9); // SW_RESTORE
             Activate();
-            Topmost = Topmost;
+            NativeMethods.SetForegroundWindow(handle);
             FocusMainWindow();
         }
 
@@ -1812,46 +1733,67 @@ namespace RongView
             System.Threading.ThreadPool.QueueUserWorkItem(_ => ListenForSingleInstanceMessages());
         }
 
+        private readonly object instancePipeLock = new object();
+        private NamedPipeServerStream activeInstancePipe;
+
+        private void StopInstancePipe()
+        {
+            singleInstancePipeRunning = false;
+            lock (instancePipeLock)
+            {
+                if (activeInstancePipe != null) activeInstancePipe.Dispose();
+                activeInstancePipe = null;
+            }
+        }
+
         private void ListenForSingleInstanceMessages()
         {
             while (singleInstancePipeRunning)
             {
                 try
                 {
-                    using (var server = new NamedPipeServerStream(AppEntry.InstancePipeName, PipeDirection.In, 1, PipeTransmissionMode.Message, PipeOptions.None))
+                    using (var server = SingleInstanceService.CreateServer())
                     {
-                        server.WaitForConnection();
-                        using (var reader = new StreamReader(server))
+                        lock (instancePipeLock)
                         {
-                            var path = reader.ReadLine();
-                            if (!string.IsNullOrWhiteSpace(path))
-                            {
-                                Dispatcher.BeginInvoke(new Action(() => OpenExternalPath(path)), DispatcherPriority.Background);
-                            }
+                            if (!singleInstancePipeRunning) return;
+                            activeInstancePipe = server;
                         }
+                        server.WaitForConnection();
+                        var path = SingleInstanceService.ReadMessage(server, 2000);
+                        if (Dispatcher.HasShutdownStarted) return;
+                        Dispatcher.BeginInvoke(new Action(() => OpenExternalPath(path)), DispatcherPriority.Send);
+                        SingleInstanceService.WriteMessage(server, "ACCEPTED", 1000);
                     }
                 }
                 catch (Exception ex)
                 {
                     if (!singleInstancePipeRunning) return;
                     RongViewDiagnostics.LogException("SingleInstance.Pipe", ex);
-                    Thread.Sleep(200);
+                    Thread.Sleep(100);
                 }
+                finally { lock (instancePipeLock) activeInstancePipe = null; }
             }
         }
 
         private void OpenExternalPath(string path)
         {
             if (string.IsNullOrWhiteSpace(path)) return;
-            path = path.Trim();
-            if (string.Equals(path, ShowMainWindowCommand, StringComparison.Ordinal))
-            {
-                ShowFromTray();
-                return;
-            }
-            if (!File.Exists(path) && !Directory.Exists(path)) return;
+            if (string.Equals(path, ShowMainWindowCommand, StringComparison.Ordinal)) { ShowFromTray(); return; }
             ShowFromTray();
-            OpenPath(Path.GetFullPath(path));
+            try
+            {
+                var fullPath = Path.GetFullPath(path);
+                if (!File.Exists(fullPath) && !Directory.Exists(fullPath))
+                    throw new FileNotFoundException(UX("文件或目录不存在，或暂时无法访问。", "The file or folder is missing or inaccessible."), fullPath);
+                OpenPath(fullPath);
+            }
+            catch (Exception ex)
+            {
+                if (!(ex is IOException) && !(ex is UnauthorizedAccessException) && !(ex is ArgumentException) && !(ex is NotSupportedException)) throw;
+                RongViewDiagnostics.LogException("Image.ExternalOpen", ex);
+                MessageBox.Show(this, FormatImageOpenError(path, ex), GetAppDisplayName(), MessageBoxButton.OK, MessageBoxImage.Warning);
+            }
         }
 
         private void CaptureFullScreenToPin()
@@ -1876,6 +1818,7 @@ namespace RongView
 
         private void ExitFromTray()
         {
+            if (updateApplying) return;
             allowExit = true;
             singleInstancePipeRunning = false;
             DisposeTrayIcon();
@@ -1893,6 +1836,8 @@ namespace RongView
 
         private void OnWindowClosing(object sender, System.ComponentModel.CancelEventArgs e)
         {
+            if (updateApplying) { e.Cancel = true; return; }
+            CaptureBrowserLayout(); SaveBrowserMemory();
             if (allowExit || !minimizeToTrayOnClose)
             {
                 singleInstancePipeRunning = false;
@@ -2001,6 +1946,7 @@ namespace RongView
                 Cursor = Cursors.Hand
             };
             button.Style = CreateToolbarButtonStyle();
+            RegisterAction(button, tooltip);
             System.Windows.Automation.AutomationProperties.SetName(button, tooltip);
             var icon = new TextBlock
             {
@@ -2225,7 +2171,7 @@ namespace RongView
             style.Setters.Add(new Setter(Control.BorderThicknessProperty, new Thickness(0)));
             style.Setters.Add(new Setter(Control.SnapsToDevicePixelsProperty, true));
 
-            var border = new FrameworkElementFactory(typeof(Border));
+            var border = new FrameworkElementFactory(typeof(Border), "ToolbarFrame");
             border.SetValue(Border.CornerRadiusProperty, new CornerRadius(7));
             border.SetBinding(Border.BackgroundProperty, new Binding("Background") { RelativeSource = RelativeSource.TemplatedParent });
             border.SetBinding(Border.BorderBrushProperty, new Binding("BorderBrush") { RelativeSource = RelativeSource.TemplatedParent });
@@ -2238,6 +2184,10 @@ namespace RongView
             border.AppendChild(content);
 
             var template = new ControlTemplate(typeof(Button)) { VisualTree = border };
+            var focus = new Trigger { Property = UIElement.IsKeyboardFocusedProperty, Value = true };
+            focus.Setters.Add(new Setter(Border.BorderBrushProperty, ThemeBrush("Focus"), "ToolbarFrame"));
+            focus.Setters.Add(new Setter(Border.BorderThicknessProperty, new Thickness(1), "ToolbarFrame"));
+            template.Triggers.Add(focus);
             style.Setters.Add(new Setter(Control.TemplateProperty, template));
 
             var hover = new Trigger { Property = UIElement.IsMouseOverProperty, Value = true };
@@ -2290,15 +2240,17 @@ namespace RongView
             if (fullscreen) return;
             sidebarVisible = !sidebarVisible;
             sidebar.Visibility = sidebarVisible ? Visibility.Visible : Visibility.Collapsed;
-            sidebarColumn.Width = sidebarVisible ? new GridLength(260) : new GridLength(0);
+            sidebarColumn.MinWidth = sidebarVisible ? 220 : 0;
+            sidebarColumn.MaxWidth = sidebarVisible ? 480 : double.PositiveInfinity;
+            sidebarColumn.Width = sidebarVisible ? new GridLength(browseState.SidebarWidth) : new GridLength(0);
+            sidebarSplitter.Visibility = sidebar.Visibility;
+            QueueBrowseSave();
             if (sidebarToggleButton != null)
             {
                 sidebarToggleButton.ToolTip = sidebarVisible ? T("HideImageList") : T("ShowImageList");
+                UpdateCommandStates();
             }
-            if (sidebarVisible)
-            {
-                PopulateFileList();
-            }
+            PopulateFileList();
             if (fitToWindow)
             {
                 FitImage();
@@ -2327,20 +2279,8 @@ namespace RongView
         {
             if (!languages.ContainsKey(language)) return;
             currentLanguage = language;
-            statusText.Text = T("LanguageChanged");
-            if (folderText.Text == "No folder loaded" || folderText.Text == "尚未打开文件夹" || folderText.Text == "尚未開啟資料夾")
-            {
-                folderText.Text = T("NoFolderLoaded");
-            }
-            if (infoText.Text == "Open an image to begin" || infoText.Text == "打开一张图片开始" || infoText.Text == "開啟一張圖片開始")
-            {
-                infoText.Text = T("OpenImageToBegin");
-            }
-            if (sidebarToggleButton != null)
-            {
-                sidebarToggleButton.ToolTip = sidebarVisible ? T("HideImageList") : T("ShowImageList");
-            }
-            UpdateMirrorButtonState();
+            RefreshLanguageUi();
+            statusText.Text = SaveSettings() ? T("LanguageChanged") : T("SettingsSaveFailed");
         }
 
         private void ShowSettingsWindow()
@@ -2432,6 +2372,10 @@ namespace RongView
             var startupGroup = AddSettingsGroup(root, T("StartupAndTray"));
             var associationGroup = AddSettingsGroup(root, T("FileAssociations"));
             var aboutGroup = AddSettingsGroup(root, T("About"));
+            var updateSettingsButton = CreateSettingsButton(UpdateText("软件更新…", "Software update…", "軟體更新…"));
+            updateSettingsButton.Margin = new Thickness(0, 8, 0, 12);
+            updateSettingsButton.Click += (s, e) => { dialog.Close(); ShowUpdateWindow(); };
+            aboutGroup.Children.Add(updateSettingsButton);
 
             AddSettingsNavigationButton(navigationPanel, T("GeneralSettings"), generalGroup);
             AddSettingsNavigationButton(navigationPanel, T("ImageViewing"), viewerGroup);
@@ -2495,8 +2439,8 @@ namespace RongView
             var zoomBox = AddSettingsCombo(viewerGroup, T("DefaultZoomMode"), new[] { T("Fit"), T("Actual") });
             zoomBox.SelectedIndex = defaultZoomMode == "Actual" ? 1 : 0;
 
-            var backgroundBox = AddSettingsCombo(viewerGroup, T("Background"), new[] { T("Dark"), T("Black"), T("Gray"), T("Light"), T("White"), T("Transparent"), T("Grid") });
-            backgroundBox.SelectedIndex = backgroundMode == "Black" ? 1 : backgroundMode == "Gray" ? 2 : backgroundMode == "Light" ? 3 : backgroundMode == "White" ? 4 : backgroundMode == "Transparent" ? 5 : backgroundMode == "Grid" ? 6 : 0;
+            var backgroundBox = AddSettingsCombo(viewerGroup, T("Background"), new[] { T("Dark"), T("Black"), T("Gray"), T("Light"), T("White"), T("Transparent"), InteractionText("图片区域棋盘格", "Checkerboard behind image", "圖片區域棋盤格"), InteractionText("全画布棋盘格", "Full canvas checkerboard", "全畫布棋盤格") });
+            backgroundBox.SelectedIndex = backgroundMode == "Black" ? 1 : backgroundMode == "Gray" ? 2 : backgroundMode == "Light" ? 3 : backgroundMode == "White" ? 4 : backgroundMode == "Transparent" ? 5 : backgroundMode == "Grid" ? 6 : backgroundMode == "CanvasGrid" ? 7 : 0;
 
             var folderSortSettingsBox = AddSettingsCombo(viewerGroup, T("FolderSort"), new[] { T("SortNameAscending"), T("SortNameDescending"), T("SortNewestFirst"), T("SortOldestFirst") });
             folderSortSettingsBox.SelectedIndex = GetFolderSortModeIndex();
@@ -2653,7 +2597,7 @@ namespace RongView
                 currentLanguage = languageBox.SelectedIndex == 1 ? "en-US" : languageBox.SelectedIndex == 2 ? "zh-TW" : "zh-CN";
                 appTheme = themeBox.SelectedIndex == 1 ? "Light" : "Dark";
                 defaultZoomMode = zoomBox.SelectedIndex == 1 ? "Actual" : "Fit";
-                backgroundMode = backgroundBox.SelectedIndex == 1 ? "Black" : backgroundBox.SelectedIndex == 2 ? "Gray" : backgroundBox.SelectedIndex == 3 ? "Light" : backgroundBox.SelectedIndex == 4 ? "White" : backgroundBox.SelectedIndex == 5 ? "Transparent" : backgroundBox.SelectedIndex == 6 ? "Grid" : "Dark";
+                backgroundMode = backgroundBox.SelectedIndex == 1 ? "Black" : backgroundBox.SelectedIndex == 2 ? "Gray" : backgroundBox.SelectedIndex == 3 ? "Light" : backgroundBox.SelectedIndex == 4 ? "White" : backgroundBox.SelectedIndex == 5 ? "Transparent" : backgroundBox.SelectedIndex == 6 ? "Grid" : backgroundBox.SelectedIndex == 7 ? "CanvasGrid" : "Dark";
                 var previousFolderSortMode = folderSortMode;
                 folderSortMode = GetFolderSortMode(folderSortSettingsBox.SelectedIndex);
                 int seconds;
@@ -2677,6 +2621,8 @@ namespace RongView
                 var settingsSaved = SaveSettings();
                 ApplySettingsToUi(true);
                 ApplySettingsDialogTheme(dialog);
+                dialog.Title = T("Settings");
+                RefreshDialogLanguage(dialog);
                 if (!string.Equals(previousFolderSortMode, folderSortMode, StringComparison.Ordinal)) RefreshCurrentFolderKeepingSelection();
                 if (screenshotHotkeyRegistrationFailed)
                 {
@@ -2728,101 +2674,9 @@ namespace RongView
             ApplyModernScrollBarStyle(owner);
         }
 
-        private Style CreateSettingsTextBoxStyle()
-        {
-            var style = new Style(typeof(TextBox));
-            style.Setters.Add(new Setter(Control.ForegroundProperty, ThemeBrush("Text")));
-            style.Setters.Add(new Setter(Control.BackgroundProperty, ThemeBrush("Input")));
-            style.Setters.Add(new Setter(Control.BorderBrushProperty, ThemeBrush("ButtonBorder")));
-            style.Setters.Add(new Setter(Control.BorderThicknessProperty, new Thickness(1)));
-            style.Setters.Add(new Setter(Control.PaddingProperty, new Thickness(7, 2, 7, 2)));
-            style.Setters.Add(new Setter(Control.VerticalContentAlignmentProperty, VerticalAlignment.Center));
-            style.Setters.Add(new Setter(Control.SnapsToDevicePixelsProperty, true));
+        private Style CreateSettingsTextBoxStyle() { return new ViewerUiTheme(IsLightTheme()).TextBoxStyle(); }
 
-            var border = new FrameworkElementFactory(typeof(Border));
-            border.SetValue(Border.CornerRadiusProperty, new CornerRadius(7));
-            border.SetBinding(Border.BackgroundProperty, new Binding("Background") { RelativeSource = RelativeSource.TemplatedParent });
-            border.SetBinding(Border.BorderBrushProperty, new Binding("BorderBrush") { RelativeSource = RelativeSource.TemplatedParent });
-            border.SetBinding(Border.BorderThicknessProperty, new Binding("BorderThickness") { RelativeSource = RelativeSource.TemplatedParent });
-
-            var contentHost = new FrameworkElementFactory(typeof(ScrollViewer), "PART_ContentHost");
-            contentHost.SetValue(ScrollViewer.MarginProperty, new Thickness(0));
-            border.AppendChild(contentHost);
-
-            var template = new ControlTemplate(typeof(TextBox)) { VisualTree = border };
-            style.Setters.Add(new Setter(Control.TemplateProperty, template));
-
-            var focus = new Trigger { Property = UIElement.IsKeyboardFocusWithinProperty, Value = true };
-            focus.Setters.Add(new Setter(Control.BorderBrushProperty, ThemeBrush("Focus")));
-            style.Triggers.Add(focus);
-
-            var disabled = new Trigger { Property = UIElement.IsEnabledProperty, Value = false };
-            disabled.Setters.Add(new Setter(Control.OpacityProperty, 0.55));
-            style.Triggers.Add(disabled);
-            return style;
-        }
-
-        private Style CreateSettingsButtonStyle()
-        {
-            var style = new Style(typeof(Button));
-            style.Setters.Add(new Setter(Control.ForegroundProperty, ThemeBrush("Text")));
-            style.Setters.Add(new Setter(Control.BackgroundProperty, ThemeBrush("Button")));
-            style.Setters.Add(new Setter(Control.BorderBrushProperty, ThemeBrush("ButtonBorder")));
-            style.Setters.Add(new Setter(Control.BorderThicknessProperty, new Thickness(1)));
-            style.Setters.Add(new Setter(Control.PaddingProperty, new Thickness(12, 4, 12, 4)));
-            style.Setters.Add(new Setter(Control.SnapsToDevicePixelsProperty, true));
-            style.Setters.Add(new Setter(Control.FocusVisualStyleProperty, null));
-
-            var border = new FrameworkElementFactory(typeof(Border));
-            border.SetValue(Border.CornerRadiusProperty, new CornerRadius(7));
-            border.SetBinding(Border.BackgroundProperty, new Binding("Background") { RelativeSource = RelativeSource.TemplatedParent });
-            border.SetBinding(Border.BorderBrushProperty, new Binding("BorderBrush") { RelativeSource = RelativeSource.TemplatedParent });
-            border.SetBinding(Border.BorderThicknessProperty, new Binding("BorderThickness") { RelativeSource = RelativeSource.TemplatedParent });
-
-            var content = new FrameworkElementFactory(typeof(ContentPresenter));
-            content.SetValue(ContentPresenter.HorizontalAlignmentProperty, HorizontalAlignment.Center);
-            content.SetValue(ContentPresenter.VerticalAlignmentProperty, VerticalAlignment.Center);
-            content.SetBinding(ContentPresenter.MarginProperty, new Binding("Padding") { RelativeSource = RelativeSource.TemplatedParent });
-            border.AppendChild(content);
-
-            var template = new ControlTemplate(typeof(Button)) { VisualTree = border };
-            style.Setters.Add(new Setter(Control.TemplateProperty, template));
-
-            var hover = new Trigger { Property = UIElement.IsMouseOverProperty, Value = true };
-            hover.Setters.Add(new Setter(Control.BackgroundProperty, ThemeBrush("Hover")));
-            hover.Setters.Add(new Setter(Control.BorderBrushProperty, ThemeBrush("CheckBoxHoverBorder")));
-            style.Triggers.Add(hover);
-
-            var pressed = new Trigger { Property = ButtonBase.IsPressedProperty, Value = true };
-            pressed.Setters.Add(new Setter(Control.BackgroundProperty, ThemeBrush("Pressed")));
-            pressed.Setters.Add(new Setter(Control.BorderBrushProperty, ThemeBrush("Focus")));
-            style.Triggers.Add(pressed);
-
-            var primary = new Trigger { Property = FrameworkElement.TagProperty, Value = "PrimarySettingsButton" };
-            primary.Setters.Add(new Setter(Control.ForegroundProperty, ThemeBrush("AccentText")));
-            primary.Setters.Add(new Setter(Control.BackgroundProperty, ThemeBrush("Accent")));
-            primary.Setters.Add(new Setter(Control.BorderBrushProperty, ThemeBrush("Accent")));
-            style.Triggers.Add(primary);
-
-            var primaryHover = new MultiTrigger();
-            primaryHover.Conditions.Add(new Condition { Property = FrameworkElement.TagProperty, Value = "PrimarySettingsButton" });
-            primaryHover.Conditions.Add(new Condition { Property = UIElement.IsMouseOverProperty, Value = true });
-            primaryHover.Setters.Add(new Setter(Control.BackgroundProperty, ThemeBrush("AccentHover")));
-            primaryHover.Setters.Add(new Setter(Control.BorderBrushProperty, ThemeBrush("AccentHover")));
-            style.Triggers.Add(primaryHover);
-
-            var primaryPressed = new MultiTrigger();
-            primaryPressed.Conditions.Add(new Condition { Property = FrameworkElement.TagProperty, Value = "PrimarySettingsButton" });
-            primaryPressed.Conditions.Add(new Condition { Property = ButtonBase.IsPressedProperty, Value = true });
-            primaryPressed.Setters.Add(new Setter(Control.BackgroundProperty, ThemeBrush("AccentPressed")));
-            primaryPressed.Setters.Add(new Setter(Control.BorderBrushProperty, ThemeBrush("AccentPressed")));
-            style.Triggers.Add(primaryPressed);
-
-            var disabled = new Trigger { Property = UIElement.IsEnabledProperty, Value = false };
-            disabled.Setters.Add(new Setter(Control.OpacityProperty, 0.55));
-            style.Triggers.Add(disabled);
-            return style;
-        }
+        private Style CreateSettingsButtonStyle() { return new ViewerUiTheme(IsLightTheme()).ButtonStyle(); }
 
         private Style CreateSettingsComboBoxStyle()
         {
@@ -3556,6 +3410,7 @@ namespace RongView
             var selectedMode = GetFolderSortMode(folderSortBox.SelectedIndex);
             if (string.Equals(selectedMode, folderSortMode, StringComparison.Ordinal)) return;
             folderSortMode = selectedMode;
+            RecordBrowserLocation();
             SaveSettings();
             RefreshCurrentFolderKeepingSelection();
         }
@@ -3659,7 +3514,8 @@ namespace RongView
 
         private string FormatImageOpenError(string path, Exception exception)
         {
-            var extension = Path.GetExtension(path);
+            string extension;
+            try { extension = Path.GetExtension(path); } catch (ArgumentException) { extension = ""; }
             if (CodecDependentExtensions.Contains(extension) && IsCodecUnavailableException(exception))
             {
                 return string.Format(T("CodecMissing"), string.IsNullOrWhiteSpace(extension) ? T("UnsupportedFormat") : extension.ToUpperInvariant());
@@ -3769,12 +3625,12 @@ namespace RongView
 
         private async void PreloadAdjacentImages()
         {
-            if (files.Count <= 1 || currentIndex < 0) return;
+            if (NavigationCount <= 1 || searchPending || currentIndex < 0) return;
             var version = Volatile.Read(ref preloadVersion);
             var cancellation = ReplaceCancellation(ref preloadCancellation);
             var targets = new List<PreloadTarget>();
-            AddPreloadTarget(targets, (currentIndex + 1) % files.Count);
-            AddPreloadTarget(targets, (currentIndex - 1 + files.Count) % files.Count);
+            AddPreloadTarget(targets, RelativeBrowseIndex(1));
+            AddPreloadTarget(targets, RelativeBrowseIndex(-1));
             if (targets.Count == 0) return;
 
             foreach (var target in targets)
@@ -3872,7 +3728,9 @@ namespace RongView
         {
             StopSlideshow();
             if (string.IsNullOrWhiteSpace(folder) || !Directory.Exists(folder)) return;
+            BeginBrowserFolder(Path.GetFullPath(folder));
             currentFolderPath = Path.GetFullPath(folder);
+            watcherRetryAttempt = 0;
             ConfigureFolderWatcher(currentFolderPath);
             if (!string.IsNullOrEmpty(selectedPath) && File.Exists(selectedPath))
             {
@@ -3932,6 +3790,7 @@ namespace RongView
             catch (Exception ex)
             {
                 RongViewDiagnostics.LogException("Folder.Scan", ex);
+                ShowFolderScanFailure(version);
                 return;
             }
 
@@ -3950,14 +3809,7 @@ namespace RongView
             files.AddRange(sortedItems);
             currentIndex = index;
             fileListPopulated = false;
-            if (sidebarVisible)
-            {
-                PopulateFileList();
-            }
-            else
-            {
-                ClearFileList();
-            }
+            PopulateFileList();
 
             if (currentPath == null)
             {
@@ -3991,6 +3843,7 @@ namespace RongView
             catch (Exception ex)
             {
                 RongViewDiagnostics.LogException("Folder.BackgroundScan", ex);
+                ShowFolderScanFailure(version);
                 return;
             }
 
@@ -4013,14 +3866,7 @@ namespace RongView
             files.AddRange(items);
             currentIndex = index;
             fileListPopulated = false;
-            if (sidebarVisible)
-            {
-                PopulateFileList();
-            }
-            else
-            {
-                ClearFileList();
-            }
+            PopulateFileList();
 
             if (reloadCurrent && !string.IsNullOrEmpty(currentPath)) RemoveImageCache(currentPath);
             if (reloadCurrent || !selectedStillExists || string.IsNullOrEmpty(currentPath))
@@ -4036,22 +3882,12 @@ namespace RongView
 
         private void PopulateFileList()
         {
-            if (fileListPopulated) return;
-
-            var names = files.Select(Path.GetFileName).ToArray();
-            fileList.ItemsSource = names;
-            fileListPopulated = true;
-            if (currentIndex >= 0 && currentIndex < names.Length)
-            {
-                fileList.SelectedIndex = currentIndex;
-                fileList.ScrollIntoView(names[currentIndex]);
-            }
+            PopulateBrowserList();
         }
 
         private void ClearFileList()
         {
-            fileList.ItemsSource = null;
-            fileListPopulated = false;
+            ClearBrowserList();
         }
 
         private void ClearLoadedFolder()
@@ -4077,7 +3913,14 @@ namespace RongView
 
         private void RefreshCurrentFolderKeepingSelection()
         {
-            if (string.IsNullOrWhiteSpace(currentFolderPath) || !Directory.Exists(currentFolderPath)) return;
+            if (string.IsNullOrWhiteSpace(currentFolderPath)) return;
+            if (!Directory.Exists(currentFolderPath))
+            {
+                DisposeFolderWatcher();
+                ClearLoadedFolder();
+                ScheduleWatcherRecovery();
+                return;
+            }
             StartBackgroundFolderScan(currentFolderPath, imagePath);
         }
 
@@ -4098,30 +3941,39 @@ namespace RongView
                 folderWatcher.Renamed += OnWatchedFolderRenamed;
                 folderWatcher.Error += OnWatchedFolderError;
                 folderWatcher.EnableRaisingEvents = true;
+                watcherRetryAttempt = 0;
             }
             catch (Exception ex)
             {
                 RongViewDiagnostics.LogException("Folder.Watcher", ex);
                 DisposeFolderWatcher();
+                ScheduleWatcherRecovery();
             }
         }
 
         private void OnWatchedFolderChanged(object sender, FileSystemEventArgs e)
         {
-            if (!IsImageFile(e.FullPath)) return;
+            if (!ReferenceEquals(sender, folderWatcher) || !IsImageFile(e.FullPath)) return;
             QueueFolderRefresh(e.ChangeType == WatcherChangeTypes.Changed ? e.FullPath : null);
         }
 
         private void OnWatchedFolderRenamed(object sender, RenamedEventArgs e)
         {
-            if (!IsImageFile(e.FullPath) && !IsImageFile(e.OldFullPath)) return;
+            if (!ReferenceEquals(sender, folderWatcher) || (!IsImageFile(e.FullPath) && !IsImageFile(e.OldFullPath))) return;
             QueueFolderRefresh();
         }
 
         private void OnWatchedFolderError(object sender, ErrorEventArgs e)
         {
+            if (!ReferenceEquals(sender, folderWatcher) || Dispatcher.HasShutdownStarted) return;
             RongViewDiagnostics.LogException("Folder.Watcher", e.GetException());
-            QueueFolderRefresh();
+            Dispatcher.BeginInvoke(new Action(() =>
+            {
+                if (windowClosed || !ReferenceEquals(sender, folderWatcher)) return;
+                reloadCurrentImageAfterFolderRefresh = true;
+                DisposeFolderWatcher();
+                ScheduleWatcherRecovery();
+            }), DispatcherPriority.Background);
         }
 
         private void QueueFolderRefresh()
@@ -4131,8 +3983,11 @@ namespace RongView
 
         private void QueueFolderRefresh(string changedPath)
         {
+            if (windowClosed || Dispatcher.HasShutdownStarted) return;
+            var folder = currentFolderPath;
             Dispatcher.BeginInvoke(new Action(() =>
             {
+                if (windowClosed || folder != currentFolderPath) return;
                 if (!string.IsNullOrEmpty(changedPath) && string.Equals(changedPath, imagePath, StringComparison.OrdinalIgnoreCase))
                 {
                     reloadCurrentImageAfterFolderRefresh = true;
@@ -4144,6 +3999,7 @@ namespace RongView
 
         private void DisposeFolderWatcher()
         {
+            watcherRetryTimer.Stop();
             folderRefreshTimer.Stop();
             if (folderWatcher == null) return;
             try
@@ -4158,13 +4014,7 @@ namespace RongView
         private async void ShowImage(int index)
         {
             if (files.Count == 0 || index < 0 || index >= files.Count) return;
-
             var path = files[index];
-            if (!File.Exists(path))
-            {
-                QueueFolderRefresh();
-                return;
-            }
             var loadVersion = Interlocked.Increment(ref imageLoadVersion);
             StopGifPlayback();
             gifCompleted = false;
@@ -4190,69 +4040,46 @@ namespace RongView
             translate.X = 0;
             translate.Y = 0;
             Title = GetAppDisplayName() + "  |  " + Path.GetFileName(path);
-
-            if (fileListPopulated && index < fileList.Items.Count)
+            originalPixelWidth = originalPixelHeight = 0;
+            statusFileLength = 0;
+            statusText.Text = "";
+            UpdateStatusText();
+            UpdateImageNavigationVisibility();
+            try
             {
-                fileList.SelectedIndex = index;
-                if (sidebarVisible)
+                SyncBrowserSelection(true);
+                // File metadata and cache validation share the same failure boundary as decoding.
+                var fileInfo = new FileInfo(path);
+                var length = fileInfo.Length;
+                infoText.Text = string.Format("{0} / {1}\n...\n{2}", index + 1, files.Count, FormatBytes(length));
+                var initialDecodeSize = GetInitialDecodeSize(path);
+                ImageCacheEntry cached;
+                if (TryGetCachedBitmap(path, out cached))
                 {
-                    fileList.ScrollIntoView(fileList.Items[index]);
+                    bitmap = cached.Bitmap;
+                    bitmapIsFullResolution = cached.IsFullResolution;
                 }
-            }
-
-            var fileInfo = new FileInfo(path);
-            originalPixelWidth = 0;
-            originalPixelHeight = 0;
-            infoText.Text = string.Format("{0} / {1}\n...\n{2}", index + 1, files.Count, FormatBytes(fileInfo.Length));
-            statusText.Text = Path.GetFileName(path);
-            FocusMainWindow();
-
-            var initialDecodeSize = GetInitialDecodeSize(path);
-            ImageCacheEntry cached;
-            if (TryGetCachedBitmap(path, out cached))
-            {
-                bitmap = cached.Bitmap;
-                bitmapIsFullResolution = cached.IsFullResolution;
+                else
+                {
+                    var decoded = await ImageProcessingService.DecodeResultAsync(path, initialDecodeSize, cancellation.Token);
+                    if (loadVersion != imageLoadVersion || cancellation.IsCancellationRequested) return;
+                    bitmap = decoded.Bitmap;
+                    bitmapIsFullResolution = decoded.IsFullResolution;
+                    AddBitmapToCache(path, bitmap, bitmapIsFullResolution, fileInfo);
+                }
                 originalPixelWidth = bitmap.PixelWidth;
                 originalPixelHeight = bitmap.PixelHeight;
                 SetDisplayedBitmap(bitmap);
-                UpdateInfoText(path, fileInfo.Length);
+                UpdateInfoText(path, length);
                 ApplyDefaultViewAfterImageLoaded();
-                ScheduleDeferredImageWork(path, fileInfo.Length, loadVersion);
-                return;
+                RecordBrowserLocation();
+                ScheduleDeferredImageWork(path, length, loadVersion);
             }
-
-            ImageDecodeResult decoded;
-            try
-            {
-                decoded = await ImageProcessingService.DecodeResultAsync(path, initialDecodeSize, cancellation.Token);
-                if (loadVersion != Volatile.Read(ref imageLoadVersion) || cancellation.IsCancellationRequested) return;
-                AddBitmapToCache(path, decoded.Bitmap, decoded.IsFullResolution, fileInfo);
-            }
-            catch (OperationCanceledException)
-            {
-                return;
-            }
+            catch (OperationCanceledException) { }
             catch (Exception ex)
             {
-                if (loadVersion == imageLoadVersion)
-                {
-                    RongViewDiagnostics.LogException("Image.Open", ex);
-                    imageLoading = false;
-                    imageOperationMessage.Text = FormatImageOpenError(path, ex) + "\n" + UX("可继续切换图片，或重新打开文件。", "You can continue browsing or open another file.");
-                }
-                return;
+                if (loadVersion == imageLoadVersion) ShowImageLoadFailure(path, ex);
             }
-
-            if (loadVersion != imageLoadVersion || !string.Equals(imagePath, path, StringComparison.OrdinalIgnoreCase)) return;
-            bitmap = decoded.Bitmap;
-            bitmapIsFullResolution = decoded.IsFullResolution;
-            originalPixelWidth = bitmap.PixelWidth;
-            originalPixelHeight = bitmap.PixelHeight;
-            SetDisplayedBitmap(bitmap);
-            UpdateInfoText(path, fileInfo.Length);
-            ApplyDefaultViewAfterImageLoaded();
-            ScheduleDeferredImageWork(path, fileInfo.Length, loadVersion);
         }
 
         private void ScheduleDeferredImageWork(string path, long fileLength, int loadVersion)
@@ -4317,12 +4144,6 @@ namespace RongView
             imageHost.Visibility = Visibility.Visible;
             imageHost.Opacity = 1.0;
             UpdateEmptyStateVisibility();
-            if (!imageOnlyMode)
-            {
-                var canvasBrush = backgroundMode == "Grid" ? CreateCheckerBrush() : viewer.Background;
-                viewer.Background = canvasBrush;
-                imageHost.Background = canvasBrush;
-            }
             image.InvalidateMeasure();
             image.InvalidateVisual();
             imageHost.InvalidateMeasure();
@@ -4330,6 +4151,8 @@ namespace RongView
 
         private void UpdateEmptyStateVisibility()
         {
+            ApplyBackgroundMode();
+            UpdateStatusText();
             var show = bitmap == null && !imageLoading && imageOperationMessage.Visibility != Visibility.Visible && !imageOnlyMode;
             emptyState.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
             if (show)
@@ -4342,8 +4165,10 @@ namespace RongView
 
         private void UpdateInfoText(string path)
         {
-            if (string.IsNullOrEmpty(path) || !File.Exists(path)) return;
-            UpdateInfoText(path, new FileInfo(path).Length);
+            if (string.IsNullOrEmpty(path)) return;
+            try { UpdateInfoText(path, new FileInfo(path).Length); }
+            catch (IOException ex) { RongViewDiagnostics.LogException("Image.Info", ex); }
+            catch (UnauthorizedAccessException ex) { RongViewDiagnostics.LogException("Image.Info", ex); }
         }
 
         private void UpdateInfoText(string path, long fileLength)
@@ -4353,6 +4178,8 @@ namespace RongView
 
         private void UpdateInfoText(string path, long fileLength, IEnumerable<string> metadataLines)
         {
+            statusFileLength = fileLength;
+            UpdateStatusText();
             var lines = new List<string>
             {
                 string.Format("{0} / {1}", currentIndex + 1, files.Count),
@@ -4645,40 +4472,23 @@ namespace RongView
 
         private void UpdateStatusText()
         {
-            if (string.IsNullOrEmpty(imagePath))
+            var loaded = bitmap != null && !imageLoading;
+            zoomLabel.Text = loaded ? string.Format("{0}%", Math.Round(zoom * 100)) : "—";
+            statusIndex.Text = BrowsePositionLabel();
+            statusIndex.Visibility = statusIndex.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+            statusFile.Text = string.IsNullOrEmpty(imagePath) ? T("Ready") : Path.GetFileName(imagePath);
+            statusFile.ToolTip = imagePath;
+            var details = new List<string>();
+            if (loaded && originalPixelWidth > 0) details.Add(originalPixelWidth + " × " + originalPixelHeight);
+            if (loaded && !string.IsNullOrEmpty(imagePath)) details.Add(Path.GetExtension(imagePath).TrimStart('.').ToUpperInvariant());
+            if (loaded && statusFileLength > 0) details.Add(FormatBytes(statusFileLength));
+            statusDetails.Text = string.Join("  ·  ", details);
+            if (resetPreviewButton != null)
             {
-                statusText.Text = T("Ready");
-                return;
+                resetPreviewButton.Content = ResetPreviewLabel();
+                resetPreviewButton.ToolTip = InteractionText("旋转和镜像只影响预览，保存后才会写入文件。点击还原。", "Rotation and mirroring affect the preview until saved. Click to reset.", "旋轉和鏡像只影響預覽，儲存後才會寫入檔案。點擊還原。");
+                resetPreviewButton.Visibility = loaded && HasPreviewTransform ? Visibility.Visible : Visibility.Collapsed;
             }
-
-            var fileName = Path.GetFileName(imagePath);
-            var extension = Path.GetExtension(imagePath);
-            var format = string.IsNullOrWhiteSpace(extension) ? "" : extension.TrimStart('.').ToUpperInvariant();
-            var size = "";
-            if (File.Exists(imagePath))
-            {
-                try
-                {
-                    size = FormatBytes(new FileInfo(imagePath).Length);
-                }
-                catch
-                {
-                    size = "";
-                }
-            }
-
-            var parts = new List<string>
-            {
-                fileName,
-                string.Format("{0}%", Math.Round(zoom * 100))
-            };
-            if (originalPixelWidth > 0 && originalPixelHeight > 0)
-            {
-                parts.Add(string.Format("{0} x {1}", originalPixelWidth, originalPixelHeight));
-            }
-            if (!string.IsNullOrEmpty(format)) parts.Add(format);
-            if (!string.IsNullOrEmpty(size)) parts.Add(size);
-            statusText.Text = string.Join("   \u00B7   ", parts);
         }
 
         private double GetViewerWidth()
@@ -4741,29 +4551,28 @@ namespace RongView
 
         private void UpdateMirrorButtonState()
         {
-            if (mirrorButton == null) return;
-            mirrorButton.ToolTip = T(mirrorHorizontal ? "UndoMirror" : "Mirror");
-            mirrorButton.Background = mirrorHorizontal ? ThemeBrush("Pressed") : Brushes.Transparent;
+            UpdateCommandStates();
         }
 
         private void PreviousImage()
         {
-            if (files.Count > 0) ShowImage((currentIndex - 1 + files.Count) % files.Count);
+            ShowImage(RelativeBrowseIndex(-1));
         }
 
         private void NextImage()
         {
-            if (files.Count > 0) ShowImage((currentIndex + 1) % files.Count);
+            ShowImage(RelativeBrowseIndex(1));
         }
 
         private void ToggleSlideshow()
         {
-            if (!slideshow && IsVisible && WindowState != WindowState.Minimized && files.Count > 1 && CanUseDisplayedImage)
+            if (!slideshow && IsVisible && WindowState != WindowState.Minimized && NavigationCount > 1 && !searchPending && CanUseDisplayedImage)
             {
                 slideshow = true;
                 statusText.Text = T("SlideshowRunning");
                 slideshowButton.ToolTip = UX("停止幻灯片", "Stop slideshow");
                 slideshowButton.Opacity = 0.55;
+                UpdateCommandStates();
                 slideTimer.Start();
             }
             else
@@ -4780,7 +4589,7 @@ namespace RongView
             var version = imageLoadVersion;
             var angle = rotate.Angle;
             var mirrored = mirrorHorizontal;
-            imageSaveInProgress = true;
+            imageSaveInProgress = true; UpdateCommandStates();
             statusText.Text = T("SavingImage");
             try
             {
@@ -4808,7 +4617,7 @@ namespace RongView
                 RongViewDiagnostics.LogException("Image.Save", ex);
                 MessageBox.Show(T("SaveFailed") + "\n" + ex.Message, GetAppDisplayName(), MessageBoxButton.OK, MessageBoxImage.Error);
             }
-            finally { imageSaveInProgress = false; }
+            finally { imageSaveInProgress = false; UpdateCommandStates(); }
         }
 
         private async void SaveAs()
@@ -4841,7 +4650,7 @@ namespace RongView
 
             if (dialog.ShowDialog() != Forms.DialogResult.OK) return;
 
-            imageSaveInProgress = true;
+            imageSaveInProgress = true; UpdateCommandStates();
             statusText.Text = T("SavingImage");
             try
             {
@@ -4872,7 +4681,91 @@ namespace RongView
                 RongViewDiagnostics.LogException("Image.SaveAs", ex);
                 MessageBox.Show(T("SaveAsFailed") + "\n" + ex.Message, GetAppDisplayName(), MessageBoxButton.OK, MessageBoxImage.Error);
             }
-            finally { imageSaveInProgress = false; }
+            finally { imageSaveInProgress = false; UpdateCommandStates(); }
+        }
+
+        private async void PrintCurrentImage()
+        {
+            if (!CanUseDisplayedImage || string.IsNullOrEmpty(imagePath)) return;
+
+            try
+            {
+                if (Drawing.Printing.PrinterSettings.InstalledPrinters.Count == 0)
+                {
+                    MessageBox.Show(T("NoPrinters"), GetAppDisplayName(), MessageBoxButton.OK, MessageBoxImage.Information);
+                    return;
+                }
+            }
+            catch (Exception ex)
+            {
+                RongViewDiagnostics.LogException("Image.Print.PrinterDetection", ex);
+            }
+
+            var printDialog = new PrintDialog();
+            bool? accepted;
+            try
+            {
+                accepted = printDialog.ShowDialog();
+            }
+            catch (Exception ex)
+            {
+                RongViewDiagnostics.LogException("Image.Print.Dialog", ex);
+                MessageBox.Show(T("PrintFailed") + "\n" + ex.Message, GetAppDisplayName(), MessageBoxButton.OK, MessageBoxImage.Error);
+                return;
+            }
+            if (accepted != true) return;
+
+            var path = imagePath;
+            var angle = rotate.Angle;
+            var mirrored = mirrorHorizontal;
+            var version = imageLoadVersion;
+            statusText.Text = T("PrintingImage");
+
+            try
+            {
+                var source = await ImageProcessingService.LoadForOutputAsync(path, angle, mirrored, appLifetimeCancellation.Token);
+                if (source == null || version != imageLoadVersion || !string.Equals(path, imagePath, StringComparison.OrdinalIgnoreCase)) return;
+                if (source.CanFreeze) source.Freeze();
+
+                var printable = CreatePrintableVisual(source, printDialog.PrintableAreaWidth, printDialog.PrintableAreaHeight);
+                printDialog.PrintVisual(printable, Path.GetFileName(path));
+                statusText.Text = T("PrintSubmitted");
+            }
+            catch (OperationCanceledException)
+            {
+            }
+            catch (Exception ex)
+            {
+                RongViewDiagnostics.LogException("Image.Print", ex);
+                statusText.Text = T("PrintFailed");
+                MessageBox.Show(T("PrintFailed") + "\n" + ex.Message, GetAppDisplayName(), MessageBoxButton.OK, MessageBoxImage.Error);
+            }
+        }
+
+        private FrameworkElement CreatePrintableVisual(BitmapSource source, double printableWidth, double printableHeight)
+        {
+            if (source == null) throw new ArgumentNullException("source");
+            if (double.IsNaN(printableWidth) || double.IsInfinity(printableWidth) || printableWidth <= 0) printableWidth = 1;
+            if (double.IsNaN(printableHeight) || double.IsInfinity(printableHeight) || printableHeight <= 0) printableHeight = 1;
+
+            var page = new Grid
+            {
+                Width = printableWidth,
+                Height = printableHeight,
+                Background = Brushes.White,
+                UseLayoutRounding = true
+            };
+            page.Children.Add(new System.Windows.Controls.Image
+            {
+                Source = source,
+                Stretch = Stretch.Uniform,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center
+            });
+            page.Measure(new Size(printableWidth, printableHeight));
+            page.Arrange(new Rect(0, 0, printableWidth, printableHeight));
+            page.UpdateLayout();
+            return page;
         }
 
         private void ShowResizeImageWindow()
@@ -5304,6 +5197,7 @@ namespace RongView
 
         private void CaptureScreenshot()
         {
+            if (updateApplying) return;
             if (screenshotOverlayOpen) return;
             try
             {
@@ -5401,7 +5295,7 @@ namespace RongView
 
         private async void CopyCurrentImage()
         {
-            if (bitmap == null || string.IsNullOrEmpty(imagePath)) return;
+            if (!CanUseDisplayedImage || string.IsNullOrEmpty(imagePath)) return;
 
             var path = imagePath;
             var angle = rotate.Angle;
@@ -5502,15 +5396,16 @@ namespace RongView
             AddMenuSeparator(menu);
             AddMenuItem(menu, T("SaveContext"), "保存", "Ctrl+S", (s, e) => SaveCurrent());
             AddMenuItem(menu, T("SaveAsContext"), "另存为", "Ctrl+Shift+S", (s, e) => SaveAs());
+            AddMenuItem(menu, T("PrintContext"), "打印", "Ctrl+P", (s, e) => PrintCurrentImage());
 
             AddMenuSeparator(menu);
 
             var moreMenu = CreateContextMenuItem(T("MoreActionsMenu"), "设置", "");
             AddMenuItem(moreMenu, T("ResizeImage"), "1：1", "", (s, e) => ShowResizeImageWindow());
-            AddMenuItem(moreMenu, T("PinImageContext"), "置顶", "", (s, e) => PinCurrentImageToScreen());
+            AddMenuItem(moreMenu, T("PinImageContext"), "贴到屏幕", "", (s, e) => PinCurrentImageToScreen());
             AddMenuItem(moreMenu, T("ScreenshotContext"), "截图", FormatScreenshotHotkey(), (s, e) => CaptureScreenshot());
             AddMenuSeparator(moreMenu);
-            AddMenuItem(moreMenu, T("CopyImage"), "复制", "", (s, e) => CopyCurrentImage());
+            AddMenuItem(moreMenu, T("CopyImage"), "复制", CopyImageGesture(), (s, e) => CopyCurrentImage());
             AddMenuItem(moreMenu, T("CopyPathContext"), "复制", "Ctrl+C", (s, e) => CopyPath());
             AddMenuSeparator(moreMenu);
             var languageItem = CreateContextMenuItem(T("Language"), "切换语言", "");
@@ -5537,6 +5432,10 @@ namespace RongView
             AddMenuSeparator(menu);
             AddMenuItem(menu, T("Close"), "关闭", "Esc", (s, e) => Close());
 
+            var refreshItem = new MenuItem { Header = UX("刷新目录", "Refresh folder"), InputGestureText = "F5" };
+            refreshItem.Click += (s, e) => RefreshFolderManually();
+            menu.Items.Add(refreshItem);
+            ApplyMenuCommandStates(menu);
             ApplyMenuTheme(menu);
             menu.PlacementTarget = imageHost;
             menu.Placement = PlacementMode.MousePoint;
@@ -5832,6 +5731,8 @@ namespace RongView
                 Header = StripContextMenuShortcut(header, shortcut),
                 InputGestureText = shortcut ?? ""
             };
+            var actionKey = FindLanguageKey(header);
+            if (!string.IsNullOrEmpty(actionKey)) System.Windows.Automation.AutomationProperties.SetAutomationId(item, actionKey);
             if (!string.IsNullOrWhiteSpace(iconName))
             {
                 var icon = CreateSvgIcon(iconName, typeof(MenuItem));
@@ -5883,6 +5784,8 @@ namespace RongView
         {
             if (!fullscreen)
             {
+                CaptureBrowserLayout();
+                fullscreen = true;
                 previousWindowState = WindowState;
                 previousWindowStyle = WindowStyle;
                 previousResizeMode = ResizeMode;
@@ -5894,6 +5797,8 @@ namespace RongView
                 toolbarBorder.Visibility = Visibility.Collapsed;
                 statusBorder.Visibility = Visibility.Collapsed;
                 sidebar.Visibility = Visibility.Collapsed;
+                sidebarSplitter.Visibility = Visibility.Collapsed;
+                sidebarColumn.MinWidth = 0;
                 sidebarColumn.Width = new GridLength(0);
                 WindowStyle = WindowStyle.None;
                 ResizeMode = ResizeMode.NoResize;
@@ -5906,6 +5811,8 @@ namespace RongView
                 toolbarBorder.Visibility = previousToolbarVisibility;
                 statusBorder.Visibility = previousStatusVisibility;
                 sidebar.Visibility = previousSidebarVisibility;
+                sidebarSplitter.Visibility = previousSidebarVisibility;
+                sidebarColumn.MinWidth = sidebarVisible ? 220 : 0;
                 sidebarColumn.Width = previousSidebarWidth;
                 WindowStyle = previousWindowStyle;
                 ResizeMode = previousResizeMode;
@@ -6116,7 +6023,7 @@ namespace RongView
             var version = imageLoadVersion;
             if (MessageBox.Show(T("DeleteConfirm") + "\n\n" + Path.GetFileName(originalPath), GetAppDisplayName(), MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes) return;
             if (version != imageLoadVersion) return;
-            imageSaveInProgress = true;
+            imageSaveInProgress = true; UpdateCommandStates();
             try
             {
                 CommitPendingDelete();
@@ -6132,7 +6039,7 @@ namespace RongView
                 var removed = files.FindIndex(path => string.Equals(path, originalPath, StringComparison.OrdinalIgnoreCase));
                 if (removed >= 0) files.RemoveAt(removed);
                 fileListPopulated = false;
-                if (sidebarVisible) PopulateFileList();
+                PopulateFileList();
                 if (string.Equals(imagePath, originalPath, StringComparison.OrdinalIgnoreCase))
                 {
                     if (files.Count > 0) ShowImage(Math.Max(0, Math.Min(removed, files.Count - 1)));
@@ -6142,7 +6049,7 @@ namespace RongView
                 statusText.Text = string.Format(T("DeleteMovedToUndo"), Path.GetFileName(originalPath));
             }
             catch (Exception ex) { MessageBox.Show(T("DeleteFailed") + "\n" + ex.Message, GetAppDisplayName()); }
-            finally { imageSaveInProgress = false; }
+            finally { imageSaveInProgress = false; UpdateCommandStates(); }
         }
 
         private void OnPreviewKeyDown(object sender, KeyEventArgs e)
@@ -6150,78 +6057,107 @@ namespace RongView
             var key = e.Key == Key.System ? e.SystemKey : e.Key;
             var modifiers = Keyboard.Modifiers;
 
+            if (key == Key.F && modifiers == ModifierKeys.Control && !IsScreenshotHotkey(key, modifiers))
+            {
+                FocusBrowserSearch(); e.Handled = true; return;
+            }
+            if (key == Key.D && modifiers == ModifierKeys.Control && !IsScreenshotHotkey(key, modifiers))
+            {
+                if (!e.IsRepeat) OpenComparison(); e.Handled = true; return;
+            }
+            if (IsControlFocusOwner(Keyboard.FocusedElement as DependencyObject ?? e.OriginalSource as DependencyObject, key, modifiers)) return;
+            if (IsScreenshotHotkey(key, modifiers))
+            {
+                if (!e.IsRepeat) CaptureScreenshot();
+                e.Handled = true; return;
+            }
+            if (key == Key.C && modifiers == (ModifierKeys.Control | ModifierKeys.Alt))
+            {
+                CopyCurrentImage(); e.Handled = true; return;
+            }
+
             if (HandleSlideshowHotkey(key, modifiers, e.IsRepeat))
             {
                 e.Handled = true;
                 return;
             }
 
-            if (modifiers.HasFlag(ModifierKeys.Control) && key == Key.OemComma)
+            if (modifiers == ModifierKeys.Control && key == Key.OemComma)
             {
                 ShowSettingsWindow();
                 e.Handled = true;
                 return;
             }
 
-            if (key == Key.Apps || (key == Key.F10 && modifiers.HasFlag(ModifierKeys.Shift)))
+            if (key == Key.Apps || (key == Key.F10 && modifiers == ModifierKeys.Shift))
             {
                 if (bitmap != null) ShowImageContextMenu();
                 e.Handled = true;
                 return;
             }
 
-            if (modifiers.HasFlag(ModifierKeys.Control) && key == Key.O)
+            if ((modifiers == ModifierKeys.Control || modifiers == (ModifierKeys.Control | ModifierKeys.Shift)) && key == Key.O)
             {
                 if (modifiers.HasFlag(ModifierKeys.Shift)) ChooseFolder(); else ChooseImage();
                 e.Handled = true;
                 return;
             }
 
-            if (modifiers.HasFlag(ModifierKeys.Control) && (key == Key.D0 || key == Key.NumPad0))
+            if (modifiers == ModifierKeys.Control && (key == Key.D0 || key == Key.NumPad0))
             {
                 FitImage();
                 e.Handled = true;
                 return;
             }
 
-            if (modifiers.HasFlag(ModifierKeys.Control) && (key == Key.D1 || key == Key.NumPad1))
+            if (modifiers == ModifierKeys.Control && (key == Key.D1 || key == Key.NumPad1))
             {
                 ActualSize();
                 e.Handled = true;
                 return;
             }
 
-            if (IsScreenshotHotkey(key, modifiers))
-            {
-                CaptureScreenshot();
-                e.Handled = true;
-                return;
-            }
-
-            if (modifiers.HasFlag(ModifierKeys.Control) && key == Key.C)
+            if (modifiers == ModifierKeys.Control && key == Key.C)
             {
                 CopyPath();
                 e.Handled = true;
                 return;
             }
 
-            if (modifiers.HasFlag(ModifierKeys.Control) && key == Key.Z)
+            if (modifiers == ModifierKeys.Control && key == Key.Z)
             {
                 UndoPendingDelete();
                 e.Handled = true;
                 return;
             }
 
-            if (modifiers.HasFlag(ModifierKeys.Control) && key == Key.S)
+            if ((modifiers == ModifierKeys.Control || modifiers == (ModifierKeys.Control | ModifierKeys.Shift)) && key == Key.S)
             {
                 if (modifiers.HasFlag(ModifierKeys.Shift)) SaveAs(); else SaveCurrent();
                 e.Handled = true;
                 return;
             }
 
+            if (IsPrintShortcut(key, modifiers))
+            {
+                PrintCurrentImage();
+                e.Handled = true;
+                return;
+            }
+
+            if (key == Key.F5 && modifiers == ModifierKeys.None)
+            {
+                RefreshFolderManually();
+                e.Handled = true;
+                return;
+            }
+            if (modifiers != ModifierKeys.None && !(modifiers == ModifierKeys.Shift && (key == Key.R || key == Key.OemPlus))) return;
             var handled = true;
             switch (key)
             {
+                case Key.F1:
+                    ShowKeyboardHelp();
+                    break;
                 case Key.Left:
                 case Key.Up:
                 case Key.PageUp:
@@ -6236,10 +6172,10 @@ namespace RongView
                     NextImage();
                     break;
                 case Key.Home:
-                    ShowImage(0);
+                    BrowseBoundary(false);
                     break;
                 case Key.End:
-                    ShowImage(files.Count - 1);
+                    BrowseBoundary(true);
                     break;
                 case Key.Add:
                 case Key.OemPlus:
@@ -6274,7 +6210,7 @@ namespace RongView
                     ToggleMirror();
                     break;
                 case Key.Space:
-                    // A disabled or nonmatching shortcut must not activate a focused toolbar button.
+                    // Space on the canvas does nothing unless the slideshow shortcut is enabled.
                     break;
                 case Key.Enter:
                 case Key.F11:
@@ -6288,6 +6224,7 @@ namespace RongView
                     {
                         ToggleFullScreen();
                     }
+                    else if (imageOnlyMode) ToggleImageOnlyMode();
                     else
                     {
                         Close();

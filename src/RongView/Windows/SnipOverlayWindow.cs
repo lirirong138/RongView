@@ -302,8 +302,10 @@ namespace RongView
                 Activate();
                 BeginOverlayStabilization("initial");
             };
+            Closing += (s, e) => textResultOwnerClosing = true;
             Closed += (s, e) =>
             {
+                if (textResultWindow != null) textResultWindow.Close();
                 overlayStabilizationTimer.Stop();
                 if (overlaySource != null)
                 {
@@ -758,6 +760,20 @@ namespace RongView
             undoButton = AddToolButton("undo", "撤销（Ctrl+Z）", UndoAnnotation);
             redoButton = AddToolButton("redo", "重做（Ctrl+Y）", RedoAnnotation);
             AddSeparator();
+            var extractText = AddToolButton("ocr", UiText.Translate("提取文字"), ExtractSelectionText);
+            var extractLabel = new StackPanel { Orientation = Orientation.Horizontal };
+            extractLabel.Children.Add(CreateSnipIcon("ocr"));
+            extractLabel.Children.Add(new TextBlock { Text = UiText.Translate("提取文字"), Margin = new Thickness(5, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center });
+            extractText.Content = extractLabel;
+            extractText.Width = 104;
+            System.Windows.Automation.AutomationProperties.SetName(extractText, UiText.Translate("提取文字"));
+            var translate = AddToolButton("translate", UiText.Translate("翻译成中文（联网）"), () => ShowSelectionTextResult(true));
+            var translateLabel = new StackPanel { Orientation = Orientation.Horizontal };
+            translateLabel.Children.Add(CreateSnipIcon("translate"));
+            translateLabel.Children.Add(new TextBlock { Text = UiText.Translate("翻译"), Margin = new Thickness(5, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center });
+            translate.Content = translateLabel;
+            translate.Width = 78;
+            System.Windows.Automation.AutomationProperties.SetName(translate, UiText.Translate("翻译成中文"));
             AddToolButton("save", "保存截图", SaveSelectionAsPng);
             AddToolButton("pin", "贴到屏幕", PinSelectionToScreen);
             AddToolButton("close", "退出截图", RequestCloseScreenshot, true);
@@ -976,6 +992,8 @@ namespace RongView
         {
             switch (iconKey)
             {
+                case "ocr": return new[] { "M8 3 H3 V8 M16 3 H21 V8 M3 16 V21 H8 M21 16 V21 H16", "M8 8 H16 M12 8 V17 M9 17 H15" };
+                case "translate": return new[] { "M3 5 H14 M8 3 V5 M5 5 C6 10 10 13 14 14 M12 5 C11 10 7 14 3 15", "M13 21 L17 11 L21 21 M15 17 H19" };
                 case "color": return new[] { "M12 3 C12 3 5 11 5 15 A7 7 0 0 0 19 15 C19 11 12 3 12 3 Z" };
                 case "weight": return new[] { "M4 6 H20", "M4 12 H20", "M4 18 H20" };
                 case "select":
@@ -2700,6 +2718,41 @@ namespace RongView
             Close();
         }
 
+        private void ExtractSelectionText()
+        {
+            ShowSelectionTextResult(false);
+        }
+
+        private bool textResultOwnerClosing;
+        private SnipTextExtractionWindow textResultWindow;
+
+        private void ShowSelectionTextResult(bool translate)
+        {
+            if (exportInProgress) return;
+            var captured = CaptureSelectionBitmap(currentSelection);
+            if (captured == null) return;
+            exportInProgress = true;
+            toolBar.IsEnabled = false;
+            if (translate)
+            {
+                var resultWindow = new SnipTextExtractionWindow(captured, lightTheme, true) { Owner = this };
+                ShowModelessTextResult(resultWindow);
+                return;
+            }
+            try
+            {
+                var resultWindow = new SnipTextExtractionWindow(captured, lightTheme, translate) { Owner = this };
+                resultWindow.ShowDialog();
+            }
+            finally
+            {
+                exportInProgress = false;
+                toolBar.IsEnabled = true;
+                if (!IsVisible) Show();
+                Focus();
+            }
+        }
+
         private void CopySelectionToClipboard()
         {
             if (exportInProgress) return;
@@ -2714,6 +2767,21 @@ namespace RongView
                 if (success) Close();
                 else MessageBox.Show(this, "复制失败，当前截图和标注已保留。请重试或保存到文件。", "截图", MessageBoxButton.OK, MessageBoxImage.Warning);
             });
+        }
+
+        private void ShowModelessTextResult(SnipTextExtractionWindow resultWindow)
+        {
+            textResultWindow = resultWindow;
+            exportInProgress = true; toolBar.IsEnabled = false; IsEnabled = false;
+            resultWindow.Closed += (s, e) => {
+                textResultWindow = null;
+                if (textResultOwnerClosing) return;
+                exportInProgress = false; toolBar.IsEnabled = true; IsEnabled = true;
+                if (!IsVisible) Show();
+                Activate(); Focus();
+            };
+            try { resultWindow.Show(); }
+            catch { textResultWindow = null; exportInProgress = false; toolBar.IsEnabled = true; IsEnabled = true; throw; }
         }
 
         private async void SaveSelectionAsPng()

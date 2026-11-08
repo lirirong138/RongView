@@ -48,5 +48,6 @@ settings.ini
 *.p12
 *.pem
 *.key
+*.dpapi
 secrets.json
 credentials*.json

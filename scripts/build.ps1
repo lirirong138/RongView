@@ -73,6 +73,15 @@ if ($LASTEXITCODE -ne 0) {
     throw "Build failed with exit code $LASTEXITCODE."
 }
 
+$updaterSources = @(Get-ChildItem -LiteralPath (Join-Path $root 'src\Updater') -Filter '*.cs' -File | ForEach-Object FullName)
+$updaterSources += @('UpdateProtocol.cs','UpdateTrust.cs') | ForEach-Object { Join-Path $sourceRoot ('Services\'+$_) }
+& $csc /nologo /target:winexe /platform:anycpu "/out:$(Join-Path $outDir 'RongView.Updater.exe')" /win32manifest:$manifest `
+    "/reference:$(Join-Path $framework 'System.IO.Compression.dll')" `
+    "/reference:$(Join-Path $framework 'System.IO.Compression.FileSystem.dll')" `
+    "/reference:$(Join-Path $framework 'System.Web.Extensions.dll')" `
+    "/reference:$(Join-Path $framework 'System.Windows.Forms.dll')" $updaterSources
+if ($LASTEXITCODE -ne 0) { throw 'Updater build failed.' }
+
 Copy-Item -LiteralPath (Join-Path $packagingRoot "Register-RongView.ps1") -Destination $outDir -Force
 Copy-Item -LiteralPath (Join-Path $packagingRoot "Register-RongView-As-Admin.bat") -Destination $outDir -Force
 Copy-Item -LiteralPath (Join-Path $packagingRoot "Unregister-RongView.ps1") -Destination $outDir -Force
@@ -83,6 +92,8 @@ if (Test-Path -LiteralPath $icon) {
     Copy-Item -LiteralPath $icon -Destination $outDir -Force
 }
 Copy-Item -LiteralPath (Join-Path $root "LICENSE") -Destination $outDir -Force
+New-Item -ItemType Directory -Path (Join-Path $outDir 'docs') -Force | Out-Null
+Copy-Item -LiteralPath (Join-Path $root 'docs\AUTO-UPDATE.md') -Destination (Join-Path $outDir 'docs')
 
 $iconsDir = Join-Path $assetsRoot "icons"
 Copy-Item -LiteralPath (Join-Path $assetsRoot 'format-probes') -Destination $outDir -Recurse -Force
@@ -94,5 +105,34 @@ $licensesDir = Join-Path $root "licenses"
 if (Test-Path -LiteralPath $licensesDir) {
     Copy-Item -LiteralPath $licensesDir -Destination $outDir -Recurse -Force
 }
+
+$inputs = @('src\RongView', 'src\Updater', 'assets', 'packaging\windows', 'licenses') | ForEach-Object {
+    Get-ChildItem -LiteralPath (Join-Path $root $_) -Recurse -File |
+        Where-Object { $_.FullName -notmatch '[\\/](bin|obj)[\\/]' }
+}
+$inputs += Get-Item -LiteralPath $PSCommandPath
+$inputs += Get-Item -LiteralPath (Join-Path $root 'docs\AUTO-UPDATE.md')
+$inputHashes = @($inputs | Sort-Object FullName -Unique | ForEach-Object {
+    [ordered]@{ path = $_.FullName.Substring($root.Length + 1).Replace('\','/'); sha256 = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant() }
+})
+$sourceText = ($inputHashes | ForEach-Object { $_.sha256 + '  ' + $_.path }) -join "`n"
+$sha = [Security.Cryptography.SHA256]::Create()
+try { $sourceHash = [BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($sourceText))).Replace('-','').ToLowerInvariant() }
+finally { $sha.Dispose() }
+$commit = (& git -C $root rev-parse HEAD 2>$null)
+if ($LASTEXITCODE -ne 0) { $commit = 'unknown' }
+$gitStatus = @(& git -C $root status --porcelain 2>$null)
+$info = [ordered]@{
+    version = (Get-Item -LiteralPath $exe).VersionInfo.ProductVersion
+    buildId = [DateTime]::UtcNow.ToString('yyyyMMddTHHmmssZ') + '-' + [Guid]::NewGuid().ToString('N').Substring(0,8)
+    builtAtUtc = [DateTime]::UtcNow.ToString('o')
+    sourceCommit = $commit
+    sourceDirty = ($gitStatus.Count -gt 0)
+    sourceSha256 = $sourceHash
+    executableSha256 = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash.ToLowerInvariant()
+    updaterSha256 = (Get-FileHash -LiteralPath (Join-Path $outDir 'RongView.Updater.exe') -Algorithm SHA256).Hash.ToLowerInvariant()
+    inputs = $inputHashes
+}
+$info | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $outDir 'build-info.json') -Encoding UTF8
 
 Write-Host "Built: $exe"

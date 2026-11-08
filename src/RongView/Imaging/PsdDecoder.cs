@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Threading;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 
@@ -11,6 +12,7 @@ namespace RongView
         private const int PsbMaxDimension = 300000;
         private const long MaxDecodedPixelCount = 40000000;
         private const int MaxRleRowCount = 20000000;
+        private const long MaxDecodeBytes = 512L * 1024 * 1024;
 
         private sealed class PhotoshopHeader
         {
@@ -38,6 +40,12 @@ namespace RongView
 
         public static BitmapSource Decode(string path, int decodeWidth)
         {
+            return Decode(path, decodeWidth, CancellationToken.None);
+        }
+
+        public static BitmapSource Decode(string path, int decodeWidth, CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
             using (var stream = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
             using (var reader = new BinaryReader(stream))
             {
@@ -71,6 +79,15 @@ namespace RongView
                 }
 
                 var storedChannelCount = GetStoredChannelCount(header.ColorMode, header.ChannelCount);
+                // Include sampled channels, BGRA staging, WPF's pixel copy and the row table.
+                var workingBytes = targetPixelCount * (storedChannelCount + 8L) +
+                    (compression == 1 ? (long)header.ChannelCount * header.Height * 4 : 0) +
+                    ((long)header.Width * 8 + header.Height * 4L + targetWidth * 4L);
+                if (workingBytes > MaxDecodeBytes)
+                    throw new NotSupportedException(header.FormatName + " 解码内存需求过大，请使用适应窗口预览或导出较小版本。");
+                if (compression == 0 && (long)header.Width * header.Height * header.ChannelCount * (header.Depth / 8) > stream.Length - stream.Position)
+                    throw new EndOfStreamException("PSD/PSB Raw data is truncated.");
+                cancellationToken.ThrowIfCancellationRequested();
                 var pixelsPerChannel = checked(targetWidth * targetHeight);
                 var channels = new byte[storedChannelCount][];
                 for (var channel = 0; channel < storedChannelCount; channel++)
@@ -84,14 +101,14 @@ namespace RongView
 
                 if (compression == 0)
                 {
-                    ReadRawChannels(reader, channels, header.ChannelCount, header.Width, header.Height, bytesPerSample, sourceColumns, targetRowsBySource, targetWidth);
+                    ReadRawChannels(reader, channels, header.ChannelCount, header.Width, header.Height, bytesPerSample, sourceColumns, targetRowsBySource, targetWidth, cancellationToken);
                 }
                 else
                 {
-                    ReadRleChannels(reader, channels, header, bytesPerSample, sourceColumns, targetRowsBySource, targetWidth);
+                    ReadRleChannels(reader, channels, header, bytesPerSample, sourceColumns, targetRowsBySource, targetWidth, cancellationToken);
                 }
 
-                return CreateBitmap(header, channels, targetWidth, targetHeight);
+                return CreateBitmap(header, channels, targetWidth, targetHeight, cancellationToken);
             }
         }
 
@@ -199,7 +216,7 @@ namespace RongView
             return rows;
         }
 
-        private static void ReadRawChannels(BinaryReader reader, byte[][] channels, int sourceChannelCount, int width, int height, int bytesPerSample, int[] sourceColumns, int[] targetRowsBySource, int targetWidth)
+        private static void ReadRawChannels(BinaryReader reader, byte[][] channels, int sourceChannelCount, int width, int height, int bytesPerSample, int[] sourceColumns, int[] targetRowsBySource, int targetWidth, CancellationToken cancellationToken)
         {
             var rowByteLength = checked(width * bytesPerSample);
             var decodedRow = new byte[rowByteLength];
@@ -207,6 +224,7 @@ namespace RongView
             {
                 for (var row = 0; row < height; row++)
                 {
+                    cancellationToken.ThrowIfCancellationRequested();
                     var targetRow = targetRowsBySource[row];
                     if (channel >= channels.Length || targetRow < 0)
                     {
@@ -220,7 +238,7 @@ namespace RongView
             }
         }
 
-        private static void ReadRleChannels(BinaryReader reader, byte[][] channels, PhotoshopHeader header, int bytesPerSample, int[] sourceColumns, int[] targetRowsBySource, int targetWidth)
+        private static void ReadRleChannels(BinaryReader reader, byte[][] channels, PhotoshopHeader header, int bytesPerSample, int[] sourceColumns, int[] targetRowsBySource, int targetWidth, CancellationToken cancellationToken)
         {
             var rowCountLong = (long)header.ChannelCount * header.Height;
             if (rowCountLong > MaxRleRowCount)
@@ -229,11 +247,21 @@ namespace RongView
             }
 
             var rowCount = (int)rowCountLong;
+            if (rowCountLong * (header.IsPsb ? 4 : 2) > reader.BaseStream.Length - reader.BaseStream.Position)
+                throw new EndOfStreamException("PSD/PSB RLE row table is truncated.");
             var rowLengths = new uint[rowCount];
+            long encodedTotal = 0;
             for (var i = 0; i < rowCount; i++)
             {
+                if ((i & 4095) == 0) cancellationToken.ThrowIfCancellationRequested();
                 rowLengths[i] = header.IsPsb ? ReadUInt32BigEndian(reader) : ReadUInt16BigEndian(reader);
+                // Bound allocation even for malicious PSB row lengths or excessive no-op runs.
+                if (rowLengths[i] > (long)header.Width * bytesPerSample * 2 + 1024)
+                    throw new InvalidDataException(header.FormatName + " RLE 行长度超出安全上限。");
+                encodedTotal += rowLengths[i];
             }
+            if (encodedTotal > reader.BaseStream.Length - reader.BaseStream.Position)
+                throw new EndOfStreamException("PSD/PSB RLE data is truncated.");
 
             var decodedRowLength = checked(header.Width * bytesPerSample);
             var decodedRow = new byte[decodedRowLength];
@@ -241,6 +269,7 @@ namespace RongView
             {
                 for (var row = 0; row < header.Height; row++)
                 {
+                    cancellationToken.ThrowIfCancellationRequested();
                     var encodedLengthValue = rowLengths[channel * header.Height + row];
                     if (encodedLengthValue > int.MaxValue)
                     {
@@ -273,13 +302,14 @@ namespace RongView
             }
         }
 
-        private static BitmapSource CreateBitmap(PhotoshopHeader header, byte[][] channels, int width, int height)
+        private static BitmapSource CreateBitmap(PhotoshopHeader header, byte[][] channels, int width, int height, CancellationToken cancellationToken)
         {
             var pixelsPerChannel = checked(width * height);
             var stride = checked(width * 4);
             var bgra = new byte[checked(stride * height)];
             for (var i = 0; i < pixelsPerChannel; i++)
             {
+                if ((i & 4095) == 0) cancellationToken.ThrowIfCancellationRequested();
                 byte r;
                 byte g;
                 byte b;
@@ -313,6 +343,7 @@ namespace RongView
                 bgra[offset + 3] = a;
             }
 
+            cancellationToken.ThrowIfCancellationRequested();
             var bitmap = BitmapSource.Create(width, height, 96, 96, PixelFormats.Bgra32, null, bgra, stride);
             bitmap.Freeze();
             return bitmap;

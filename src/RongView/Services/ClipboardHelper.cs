@@ -112,25 +112,19 @@ namespace RongView
             }
 
             var dispatcher = owner == null ? null : owner.Dispatcher;
+            var ownerHandle = GetOwnerHandle(owner);
             var thread = new Thread(() =>
             {
                 var success = false;
                 try
                 {
-                    Clipboard.SetText(text);
-                    success = true;
+                    Exception error;
+                    success = TrySetUnicodeText(text, ownerHandle, out error);
+                    if (!success && error != null) RongViewDiagnostics.LogException("Clipboard.Text", error);
                 }
-                catch
+                catch (Exception ex)
                 {
-                    Exception ignored;
-                    try
-                    {
-                        success = TrySetUnicodeText(text, owner, out ignored);
-                    }
-                    catch
-                    {
-                        success = false;
-                    }
+                    RongViewDiagnostics.LogException("Clipboard.Text", ex);
                 }
 
                 if (completed == null) return;
@@ -232,9 +226,13 @@ namespace RongView
 
         private static bool TrySetUnicodeText(string text, Window owner, out Exception error)
         {
+            return TrySetUnicodeText(text, GetOwnerHandle(owner), out error);
+        }
+
+        private static bool TrySetUnicodeText(string text, IntPtr ownerHandle, out Exception error)
+        {
             error = null;
             var bytes = Encoding.Unicode.GetBytes(text + "\0");
-            var ownerHandle = GetOwnerHandle(owner);
             var opened = false;
             for (var attempt = 0; attempt < 20; attempt++)
             {

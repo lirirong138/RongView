@@ -71,7 +71,7 @@ namespace RongView
                 PsdDecoder.ReadDimensions(path, out width, out height);
                 effectiveDecodeWidth = CalculateDecodePixelWidth(width, height, maxDimension);
                 cancellationToken.ThrowIfCancellationRequested();
-                source = PsdDecoder.Decode(path, effectiveDecodeWidth);
+                source = PsdDecoder.Decode(path, effectiveDecodeWidth, cancellationToken);
             }
             else
             {

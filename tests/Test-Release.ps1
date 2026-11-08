@@ -25,6 +25,10 @@ function Test-PowerShellSyntax($path) {
 
 $requiredFiles = @(
     "RongView.exe",
+    "RongView.Updater.exe",
+    "docs\AUTO-UPDATE.md",
+    "build-info.json",
+    "icons\打印.svg",
     "app-icon.ico",
     "LICENSE",
     "Register-RongView.ps1",
@@ -50,13 +54,38 @@ Assert-True ($versionInfo.ProductVersion -match '^\d+\.\d+\.\d+') "RongView.exe 
 Assert-True ($versionInfo.ProductName -eq "荣学长看图 / RongView") "Unexpected product name in RongView.exe."
 Assert-True ($versionInfo.CompanyName -eq "RongView") "Unexpected company name in RongView.exe."
 
+$build = Get-Content -LiteralPath (Join-Path $PackageRoot 'build-info.json') -Raw | ConvertFrom-Json
+Assert-True ($build.version -eq $versionInfo.ProductVersion) 'Build record version does not match executable.'
+Assert-True ($build.executableSha256 -eq (Get-FileHash -LiteralPath $exePath -Algorithm SHA256).Hash) 'Build record executable hash mismatch.'
+Assert-True ($build.updaterSha256 -eq (Get-FileHash -LiteralPath (Join-Path $PackageRoot 'RongView.Updater.exe') -Algorithm SHA256).Hash) 'Build record updater hash mismatch.'
+$releaseManifest = Join-Path $PackageRoot 'release-manifest.json'
+if (Test-Path -LiteralPath $releaseManifest) {
+    $manifest = Get-Content -LiteralPath $releaseManifest -Raw | ConvertFrom-Json
+    Assert-True ($manifest.version -eq $versionInfo.ProductVersion -and $manifest.buildId -eq $build.buildId) 'Release manifest does not match build.'
+    Assert-True ((Get-Content -LiteralPath (Join-Path $PackageRoot 'VERSION') -Raw).Trim() -eq $build.version) 'VERSION file does not match build.'
+    $listed = @{}
+    foreach ($line in Get-Content -LiteralPath (Join-Path $PackageRoot 'SHA256SUMS.txt')) {
+        Assert-True ($line -match '^([0-9a-f]{64})  (.+)$') 'Invalid checksum entry.'
+        $expectedHash = $Matches[1]; $relative = $Matches[2]
+        $target = [IO.Path]::GetFullPath((Join-Path $PackageRoot $relative))
+        Assert-True ($target.StartsWith($PackageRoot.TrimEnd('\')+'\', [StringComparison]::OrdinalIgnoreCase)) 'Checksum path escapes package.'
+        Assert-True (-not $listed.ContainsKey($relative)) 'Duplicate checksum entry.'
+        $listed[$relative] = $true
+        Assert-True ((Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash -eq $expectedHash) "Package checksum mismatch: $relative"
+    }
+    foreach ($file in Get-ChildItem -LiteralPath $PackageRoot -Recurse -File) {
+        $relative = $file.FullName.Substring($PackageRoot.Length+1).Replace('\','/')
+        Assert-True ($relative -eq 'SHA256SUMS.txt' -or $listed.ContainsKey($relative)) "Unlisted package file: $relative"
+    }
+}
+
 Test-PowerShellSyntax (Join-Path $PackageRoot "Register-RongView.ps1")
 Test-PowerShellSyntax (Join-Path $PackageRoot "Unregister-RongView.ps1")
 Test-PowerShellSyntax (Join-Path $PackageRoot "Install-RongView.ps1")
 Test-PowerShellSyntax (Join-Path $PackageRoot "Uninstall-RongView.ps1")
 
 $forbidden = Get-ChildItem -LiteralPath $PackageRoot -Recurse -File | Where-Object {
-    $_.Extension -in @(".cs", ".pdb", ".tmp", ".log") -or $_.Name -eq "settings.ini"
+    $_.Extension -in @(".cs", ".pdb", ".tmp", ".log", ".key", ".pem", ".pfx", ".dpapi") -or $_.Name -eq "settings.ini"
 }
 Assert-True ($forbidden.Count -eq 0) ("Release contains development or user-state files: " + (($forbidden | ForEach-Object FullName) -join ", "))
 

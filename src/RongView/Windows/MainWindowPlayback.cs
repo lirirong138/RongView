@@ -16,7 +16,7 @@ namespace RongView
 
         private bool HandleSlideshowHotkey(System.Windows.Input.Key key, System.Windows.Input.ModifierKeys modifiers, bool repeated)
         {
-            if (!slideshowHotkeyEnabled) return false;
+            if (!slideshowHotkeyEnabled || IsControlFocusOwner(System.Windows.Input.Keyboard.FocusedElement as DependencyObject, key, modifiers)) return false;
             var gesture = (modifiers == System.Windows.Input.ModifierKeys.Control ? "Ctrl+" :
                 modifiers == System.Windows.Input.ModifierKeys.Shift ? "Shift+" :
                 modifiers == System.Windows.Input.ModifierKeys.None ? "" : "Unsupported+") + key;
@@ -122,11 +122,12 @@ namespace RongView
         {
             slideshow = false;
             slideTimer.Stop();
-            if (statusText.Text == T("SlideshowRunning")) statusText.Text = Path.GetFileName(imagePath ?? "");
+            if (statusText.Text == T("SlideshowRunning")) statusText.Text = "";
             if (slideshowButton != null)
             {
                 slideshowButton.ToolTip = SlideshowToolTip();
                 slideshowButton.Opacity = 1;
+                UpdateCommandStates();
             }
         }
 

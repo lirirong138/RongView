@@ -8,8 +8,7 @@ $requiredPaths = @(
     "assets\app-icon.ico",
     "packaging\windows\Register-RongView.ps1",
     "scripts\build.ps1",
-    "tests\Test-All.ps1",
-    "tools\internal"
+    "tests\Test-All.ps1"
 )
 
 $missingPaths = @($requiredPaths | Where-Object {

@@ -22,6 +22,18 @@ namespace RongView
 {
     internal static class NativeMethods
     {
+        [DllImport("kernel32.dll", SetLastError = true)]
+        public static extern bool GetNamedPipeServerProcessId(Microsoft.Win32.SafeHandles.SafePipeHandle pipe, out uint serverProcessId);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        public static extern bool AllowSetForegroundWindow(uint processId);
+
+        [DllImport("user32.dll")]
+        public static extern bool SetForegroundWindow(IntPtr hwnd);
+
+        [DllImport("user32.dll")]
+        public static extern bool ShowWindow(IntPtr hwnd, int command);
+
         public const int WM_HOTKEY = 0x0312;
         public const int ScreenshotHotkeyId = 0x4943;
         public const int SM_XVIRTUALSCREEN = 76;
@@ -100,7 +112,7 @@ namespace RongView
         private static extern bool IsWindowVisible(IntPtr hwnd);
 
         [DllImport("user32.dll")]
-        private static extern bool IsIconic(IntPtr hwnd);
+        public static extern bool IsIconic(IntPtr hwnd);
 
         [DllImport("user32.dll")]
         private static extern IntPtr GetForegroundWindow();
