@@ -33,8 +33,24 @@ namespace RongView
         [STAThread]
         public static void Main(string[] args)
         {
+            bool verifyOnly = args != null && args.Length == 1 && args[0] == "--verify-package";
+            if (verifyOnly)
+            {
+                try { PackageIntegrity.Verify(AppDomain.CurrentDomain.BaseDirectory, false); }
+                catch { Environment.ExitCode = 2; }
+                return;
+            }
             RongViewDiagnostics.Initialize();
             if (UpdateBootstrap.HandlePendingRecovery()) return;
+            try { PackageIntegrity.Verify(AppDomain.CurrentDomain.BaseDirectory, false); }
+            catch (Exception ex)
+            {
+                Environment.ExitCode = 2;
+                RongViewDiagnostics.LogException("Package.Integrity", ex);
+                MessageBox.Show("程序文件缺失或校验失败。请重新解压完整的原始分享包后运行。\nProgram integrity check failed. Extract the complete original package again.\n\n" + ex.Message,
+                    "荣学长看图 / RongView", MessageBoxButton.OK, MessageBoxImage.Error);
+                return;
+            }
             AppDomain.CurrentDomain.UnhandledException += (sender, e) =>
             {
                 var exception = e.ExceptionObject as Exception;

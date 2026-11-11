@@ -43,6 +43,16 @@ GitHub latest 资产链接规则见 [官方说明](https://docs.github.com/en/re
 
 清单签名使用 RSA-3072 / SHA-256，验证原始 payload 字节，外层 Base64 避免 XML 格式化造成签名歧义。它保障更新来源和包完整性，但不等于 Windows Authenticode 代码签名；当前 EXE 仍未签名，SmartScreen 信誉与证书签名需另行处理。
 
+## 1.2.2 分享包完整性保护
+
+正式发布通过 `build.ps1 -ProtectedRelease`（或发布脚本自动调用）编译强制验证开关，再用原有 DPAPI 私钥生成 `integrity.xml`。清单包括全部随包程序、资源、说明和脚本的 SHA-256；不包含清单本身和外层 `SHA256SUMS.txt`。普通开发构建无清单时可运行；正式构建删除清单后仍会拒绝运行。
+
+`RongView.exe --verify-package` 可离线验证，成功退出码 0，失败退出码 2，不打开窗口。签名与 SHA-256 不等于代码混淆、授权限制或不可破解保障。
+
+启动及执行更新辅助程序前进行校验，准备到缓存的辅助程序也会重新验证。中断期间如果当前辅助程序与清单版本不一致，允许使用事务备份中通过签名验证的辅助程序恢复；备份校验失败则停止。
+
+1.2.1 及更早更新器的文件白名单不支持 `integrity.xml` 与使用说明，首次升级到 1.2.2 应手动完整解压/安装。勿只替换 EXE。本地打包不自动上传或发布 GitHub Release。
+
 ## 更新事务与恢复
 
 - 缓存位于 `%LOCALAPPDATA%/RongView/Updates/<安装路径摘要>/`，每个安装目录独立。

@@ -2,7 +2,11 @@
 
 荣学长看图是一款 Windows 本地图片查看工具，支持图片浏览（包括 PSD/PSB 合成预览）、截图标注、贴图参考、基础编辑和文件关联。
 
-当前构建版本：`1.2.1`。运行环境为 Windows 10/11 x64 与 .NET Framework 4.8。项目代码采用 MIT License。
+当前构建版本：`1.2.2`。运行环境为 Windows 10/11 x64 与 .NET Framework 4.8。项目代码采用 MIT License。
+
+同事分享：发送 `release/RongView-1.2.2-win-x64.zip`，完整解压后双击 `RongView.exe`，无需安装、登录或激活。保留全部现有功能，简要使用方法见包内 `使用说明.txt`。
+
+正式分享构建启动时验证 RSA 签名的 `integrity.xml` 和程序文件 SHA-256，缺失、被修改或签名无效时拒绝打开。私钥不随包分发；校验不联网，不读取图片内容。此措施是基础防篡改，不是不可绕过的 DRM，也不是 Windows Authenticode 代码签名。源码仍按 MIT 许可提供。
 
 自动更新：启动约 12 秒后在后台检查正式版本，每 24 小时最多自动检查一次；默认自动下载并验证新包。“更多”出现绿色圆点时，可进入“软件更新”选择“重启更新”，也可在“设置 → 关于”进入。不会自动退出或打断看图；重启前需要保存或还原图片修改，并关闭贴图、截图、对比等辅助窗口。支持关闭自动检查/下载、跳过版本、取消下载和手动检查。
 
@@ -120,7 +124,11 @@ powershell -ExecutionPolicy Bypass -File .\tests\Test-All.ps1 -RuntimeSmoke
 powershell -ExecutionPolicy Bypass -File .\build-release.ps1
 ```
 
-产物位于 `release\RongView-1.0.8-win-x64.zip`，同时生成 ZIP 的 SHA-256 校验文件。发布包不包含源码、调试符号、日志或用户设置。若已经运行并通过预览构建的测试，可用 `powershell -ExecutionPolicy Bypass -File .\build-release.ps1 -Preview -UseExistingBuild` 打包同一份已测试程序；源码输入变化时会拒绝打包，须重新构建和验证。
+产物位于 `release\RongView-1.2.2-win-x64.zip`，同时生成 ZIP 的 SHA-256 校验文件。发布包不包含源码、调试符号、日志或用户设置。发布脚本默认生成强制校验构建，需要本机原有的 DPAPI 私钥。普通 `build.ps1` 和 Visual Studio 构建仍供开发调试使用，不强制要求签名清单。
+
+可先运行 `build.ps1 -Preview -ProtectedRelease`，然后执行 `tests/Test-All.ps1 -Preview -SkipBuild -RuntimeSmoke` 和 `tests/Test-PackageIntegrity.ps1`。通过后使用 `build-release.ps1 -Preview -UseExistingBuild` 打包同一份已测试程序；源码输入变化时会拒绝打包，须重新构建和验证。
+
+1.2.1 及更早版本的更新器不认识新增的完整性文件，升级到 1.2.2 请手动完整解压或运行新包的安装程序。此次仅生成本地分享包，不代表已发布 GitHub 在线更新。
 
 ## 运行
 

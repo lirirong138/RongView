@@ -9,13 +9,32 @@ namespace RongView
     {
         internal static string PrepareHelper(string target, string cache)
         {
+            // Recovery can contain mixed file versions. Authenticate the helper first.
+            var verifiedSource = target;
+            try { PackageIntegrity.Verify(target, true); }
+            catch
+            {
+                // If interrupted between helper and manifest replacement, use the
+                // previous signed helper from the transaction's backup directory.
+                var journal = UpdateProtocol.ReadXml(UpdateProtocol.ReadManifestFile(Path.Combine(target, UpdateProtocol.JournalName)));
+                var backupName = journal.DocumentElement.GetAttribute("backup");
+                if (!backupName.StartsWith(".rongview-update-backup-", StringComparison.Ordinal) || backupName.Contains("/")) throw;
+                verifiedSource = UpdateProtocol.SafePath(target, backupName);
+                PackageIntegrity.Verify(verifiedSource, true);
+            }
             UpdateProtocol.RejectLinks(target); UpdateProtocol.RejectLinks(cache);
             Directory.CreateDirectory(cache);
-            var source = Path.Combine(target, "RongView.Updater.exe");
+            var source = Path.Combine(verifiedSource, "RongView.Updater.exe");
             if (!File.Exists(source)) throw new IOException("RongView.Updater.exe is missing. Extract the complete release package.");
             var helper = Path.Combine(cache, "RongView.Updater.exe");
             File.Copy(source, helper, true);
             if (UpdateProtocol.HashFile(source) != UpdateProtocol.HashFile(helper)) throw new IOException("Could not prepare the updater.");
+            var integrity = Path.Combine(verifiedSource, PackageIntegrity.ManifestName);
+            if (PackageIntegrity.Required || File.Exists(integrity))
+            {
+                File.Copy(integrity, Path.Combine(cache, PackageIntegrity.ManifestName), true);
+                PackageIntegrity.Verify(cache, true);
+            }
             return helper;
         }
 

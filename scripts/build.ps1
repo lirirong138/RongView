@@ -1,4 +1,4 @@
-param([switch]$Preview)
+﻿param([switch]$Preview, [switch]$ProtectedRelease)
 $ErrorActionPreference = "Stop"
 
 $root = Split-Path -Parent $PSScriptRoot
@@ -12,6 +12,9 @@ $manifest = Join-Path $sourceRoot "Properties\app.manifest"
 $csc = "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
 $framework = "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319"
 $wpf = Join-Path $framework "WPF"
+if ($ProtectedRelease -and -not (Test-Path -LiteralPath (Join-Path $root 'artifacts\update-signing\private-key.dpapi'))) {
+    throw 'Protected releases require the existing private signing key. Do not generate a replacement key.'
+}
 
 if (-not (Test-Path -LiteralPath $csc)) {
     $csc = "$env:WINDIR\Microsoft.NET\Framework\v4.0.30319\csc.exe"
@@ -53,7 +56,9 @@ $sources = Get-ChildItem -LiteralPath $sourceRoot -Filter "*.cs" -Recurse -File 
     Sort-Object Name |
     ForEach-Object { $_.FullName }
 
-& $csc `
+$protectionArguments = @('/optimize+', '/debug-')
+if ($ProtectedRelease) { $protectionArguments += '/define:PROTECTED_RELEASE' }
+& $csc @protectionArguments `
     /nologo `
     /target:winexe `
     /platform:anycpu `
@@ -92,6 +97,7 @@ if (Test-Path -LiteralPath $icon) {
     Copy-Item -LiteralPath $icon -Destination $outDir -Force
 }
 Copy-Item -LiteralPath (Join-Path $root "LICENSE") -Destination $outDir -Force
+Copy-Item -LiteralPath (Join-Path $packagingRoot '使用说明.txt') -Destination $outDir -Force
 New-Item -ItemType Directory -Path (Join-Path $outDir 'docs') -Force | Out-Null
 Copy-Item -LiteralPath (Join-Path $root 'docs\AUTO-UPDATE.md') -Destination (Join-Path $outDir 'docs')
 
@@ -111,6 +117,7 @@ $inputs = @('src\RongView', 'src\Updater', 'assets', 'packaging\windows', 'licen
         Where-Object { $_.FullName -notmatch '[\\/](bin|obj)[\\/]' }
 }
 $inputs += Get-Item -LiteralPath $PSCommandPath
+$inputs += Get-Item -LiteralPath (Join-Path $root 'scripts\New-PackageIntegrity.ps1')
 $inputs += Get-Item -LiteralPath (Join-Path $root 'docs\AUTO-UPDATE.md')
 $inputHashes = @($inputs | Sort-Object FullName -Unique | ForEach-Object {
     [ordered]@{ path = $_.FullName.Substring($root.Length + 1).Replace('\','/'); sha256 = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant() }
@@ -131,8 +138,10 @@ $info = [ordered]@{
     sourceSha256 = $sourceHash
     executableSha256 = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash.ToLowerInvariant()
     updaterSha256 = (Get-FileHash -LiteralPath (Join-Path $outDir 'RongView.Updater.exe') -Algorithm SHA256).Hash.ToLowerInvariant()
+    integrityRequired = [bool]$ProtectedRelease
     inputs = $inputHashes
 }
 $info | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $outDir 'build-info.json') -Encoding UTF8
+if ($ProtectedRelease) { & (Join-Path $root 'scripts\New-PackageIntegrity.ps1') -PackageRoot $outDir }
 
 Write-Host "Built: $exe"

@@ -145,6 +145,7 @@ namespace RongView
             {
                 case "RongView.exe": case "RongView.Updater.exe": case "app-icon.ico": case "LICENSE":
                 case "README.md": case "CHANGELOG.md": case "docs/AUTO-UPDATE.md": case "VERSION": case "release-manifest.json":
+                case "integrity.xml": case "使用说明.txt":
                 case "build-info.json": case "SHA256SUMS.txt": case "Register-RongView.ps1":
                 case "Register-RongView-As-Admin.bat": case "Unregister-RongView.ps1":
                 case "Install-RongView.ps1": case "Install-RongView.cmd": case "Uninstall-RongView.ps1": case "Uninstall-RongView.cmd": return true;

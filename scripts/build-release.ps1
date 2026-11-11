@@ -21,8 +21,9 @@ $sourceVersion = [regex]::Match((Get-Content -LiteralPath (Join-Path $root 'src\
 if ($Version -ne $sourceVersion) { throw 'Set the version in AssemblyInfo.cs before building a release.' }
 
 $output = Join-Path $root $(if ($Preview) { 'artifacts\preview' } else { 'dist' })
-if (-not $UseExistingBuild) { & (Join-Path $root "build.ps1") -Preview:$Preview }
+if (-not $UseExistingBuild) { & (Join-Path $root "build.ps1") -Preview:$Preview -ProtectedRelease }
 $build = Get-Content -LiteralPath (Join-Path $output 'build-info.json') -Raw | ConvertFrom-Json
+if (-not $build.integrityRequired) { throw 'Build a protected release with build.ps1 -ProtectedRelease before packaging.' }
 if ($Version -ne $build.version -or $Version -ne (Get-Item -LiteralPath (Join-Path $output 'RongView.exe')).VersionInfo.ProductVersion) {
     throw 'Package version must match the compiled assembly and build record.'
 }
@@ -33,7 +34,7 @@ foreach ($inputFile in $build.inputs) {
 }
 $currentInputs = @(@('src\RongView','src\Updater','assets','packaging\windows','licenses') | ForEach-Object {
     Get-ChildItem -LiteralPath (Join-Path $root $_) -Recurse -File | Where-Object { $_.FullName -notmatch '[\\/](bin|obj)[\\/]' }
-} | ForEach-Object { $_.FullName.Substring($root.Length + 1).Replace('\','/') }) + @('scripts/build.ps1','docs/AUTO-UPDATE.md')
+} | ForEach-Object { $_.FullName.Substring($root.Length + 1).Replace('\','/') }) + @('scripts/build.ps1','scripts/New-PackageIntegrity.ps1','docs/AUTO-UPDATE.md')
 if (Compare-Object @($build.inputs | ForEach-Object path | Sort-Object) @($currentInputs | Sort-Object)) { throw 'Build input file set changed. Rebuild before packaging.' }
 & (Join-Path $root "tests\Test-Stage2.ps1")
 & (Join-Path $root "tests\Test-Release.ps1") -PackageRoot $output
@@ -68,6 +69,7 @@ $manifest = [ordered]@{
     executableSha256 = $build.executableSha256
 }
 $manifest | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $packagePath "release-manifest.json") -Encoding UTF8
+& (Join-Path $root 'scripts\New-PackageIntegrity.ps1') -PackageRoot $packagePath
 
 $hashLines = Get-ChildItem -LiteralPath $packagePath -Recurse -File | Sort-Object FullName | ForEach-Object {
     $relative = $_.FullName.Substring($packagePath.Length + 1).Replace('\', '/')

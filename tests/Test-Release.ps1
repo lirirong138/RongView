@@ -1,4 +1,4 @@
-param(
+﻿param(
     [string]$PackageRoot,
     [switch]$RuntimeSmoke
 )
@@ -58,6 +58,12 @@ $build = Get-Content -LiteralPath (Join-Path $PackageRoot 'build-info.json') -Ra
 Assert-True ($build.version -eq $versionInfo.ProductVersion) 'Build record version does not match executable.'
 Assert-True ($build.executableSha256 -eq (Get-FileHash -LiteralPath $exePath -Algorithm SHA256).Hash) 'Build record executable hash mismatch.'
 Assert-True ($build.updaterSha256 -eq (Get-FileHash -LiteralPath (Join-Path $PackageRoot 'RongView.Updater.exe') -Algorithm SHA256).Hash) 'Build record updater hash mismatch.'
+if ($build.integrityRequired) {
+    Assert-True (Test-Path -LiteralPath (Join-Path $PackageRoot 'integrity.xml')) 'Protected build is missing the signed integrity manifest.'
+    $verifier = Start-Process -FilePath $exePath -ArgumentList '--verify-package' -WindowStyle Hidden -PassThru
+    if (-not $verifier.WaitForExit(15000)) { $verifier.Kill(); throw 'Integrity verification timed out.' }
+    Assert-True ($verifier.ExitCode -eq 0) 'Signed package integrity verification failed.'
+}
 $releaseManifest = Join-Path $PackageRoot 'release-manifest.json'
 if (Test-Path -LiteralPath $releaseManifest) {
     $manifest = Get-Content -LiteralPath $releaseManifest -Raw | ConvertFrom-Json
