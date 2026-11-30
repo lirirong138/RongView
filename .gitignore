@@ -26,6 +26,7 @@ tools/internal/
 
 # Generated binaries, packages, and logs
 *.exe
+/src/SvgRenderer/target/
 *.pdb
 *.zip
 *.log

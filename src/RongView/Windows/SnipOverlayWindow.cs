@@ -1071,40 +1071,7 @@ namespace RongView
 
         private Style CreateSnipToolButtonStyle(bool danger)
         {
-            var style = new Style(typeof(Button));
-            style.Setters.Add(new Setter(Control.ForegroundProperty, danger ? ThemeBrush("Danger") : ThemeBrush("Icon")));
-            style.Setters.Add(new Setter(Control.BackgroundProperty, Brushes.Transparent));
-            style.Setters.Add(new Setter(Control.BorderBrushProperty, Brushes.Transparent));
-            style.Setters.Add(new Setter(Control.BorderThicknessProperty, new Thickness(0)));
-            style.Setters.Add(new Setter(Control.SnapsToDevicePixelsProperty, true));
-
-            var border = new FrameworkElementFactory(typeof(Border));
-            border.SetValue(Border.CornerRadiusProperty, new CornerRadius(5));
-            border.SetBinding(Border.BackgroundProperty, new Binding("Background") { RelativeSource = RelativeSource.TemplatedParent });
-            border.SetBinding(Border.BorderBrushProperty, new Binding("BorderBrush") { RelativeSource = RelativeSource.TemplatedParent });
-            border.SetBinding(Border.BorderThicknessProperty, new Binding("BorderThickness") { RelativeSource = RelativeSource.TemplatedParent });
-
-            var content = new FrameworkElementFactory(typeof(ContentPresenter));
-            content.SetValue(ContentPresenter.HorizontalAlignmentProperty, HorizontalAlignment.Center);
-            content.SetValue(ContentPresenter.VerticalAlignmentProperty, VerticalAlignment.Center);
-            border.AppendChild(content);
-
-            var template = new ControlTemplate(typeof(Button)) { VisualTree = border };
-            style.Setters.Add(new Setter(Control.TemplateProperty, template));
-
-            var hover = new Trigger { Property = UIElement.IsMouseOverProperty, Value = true };
-            hover.Setters.Add(new Setter(Control.ForegroundProperty, danger ? ThemeBrush("Danger") : ThemeBrush("IconHover")));
-            hover.Setters.Add(new Setter(Control.BackgroundProperty, ThemeBrush("Hover")));
-            style.Triggers.Add(hover);
-
-            var pressed = new Trigger { Property = ButtonBase.IsPressedProperty, Value = true };
-            pressed.Setters.Add(new Setter(Control.ForegroundProperty, danger ? ThemeBrush("Danger") : ThemeBrush("IconPressed")));
-            pressed.Setters.Add(new Setter(Control.BackgroundProperty, ThemeBrush("Pressed")));
-            style.Triggers.Add(pressed);
-            var disabled = new Trigger { Property = UIElement.IsEnabledProperty, Value = false };
-            disabled.Setters.Add(new Setter(UIElement.OpacityProperty, 0.35));
-            style.Triggers.Add(disabled);
-            return style;
+            return new ViewerUiTheme(lightTheme).ToolbarButtonStyle(danger, 5);
         }
 
         private void SetInteractionMode(InteractionMode mode)

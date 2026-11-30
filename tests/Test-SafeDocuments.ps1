@@ -26,6 +26,7 @@ if (-not (Test-Path -LiteralPath $csc)) {
     (Join-Path $root "src\RongView\Imaging\GifFrameReader.cs") `
     (Join-Path $root "src\RongView\Imaging\ImageProcessingService.cs") `
     (Join-Path $root "src\RongView\Imaging\PsdDecoder.cs") `
+    (Join-Path $root "src\RongView\Imaging\SvgImageDecoder.cs") `
     (Join-Path $root "tests\harnesses\SafeDocumentTests.cs")
 
 if ($LASTEXITCODE -ne 0) {

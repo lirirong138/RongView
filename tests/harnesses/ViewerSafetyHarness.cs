@@ -29,6 +29,72 @@ internal static class ViewerSafetyHarness
     {
         for(int i=0;i<VisualTreeHelper.GetChildrenCount(o);i++) {var c=VisualTreeHelper.GetChild(o,i);yield return c;foreach(var d in Children(c)) yield return d;}
     }
+    static void CheckSvg(MainWindow window, Image surface, List<string> files, string output, string pngPath)
+    {
+        var folder = Path.Combine(output, "svg-browsing");
+        Directory.CreateDirectory(folder);
+        var svgPath = Path.Combine(folder, "透明预览.SVG");
+        var rasterPath = Path.Combine(folder, "reference.png");
+        File.Copy(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "format-probes", "sample.svg"), svgPath, true);
+        File.Copy(pngPath, rasterPath, true);
+
+        Call(window, "OpenPath", svgPath);
+        Pump(() => !(bool)Get(window, "imageLoading") && files.Count == 2);
+        var preview = surface.Source as BitmapSource;
+        Assert(Equals(Get(window, "imagePath"), svgPath) && preview != null, "SVG did not open in the main viewer");
+        Assert((int)Get(window, "originalPixelWidth") == 32 && (int)Get(window, "originalPixelHeight") == 24 &&
+            preview.PixelWidth > 32 && preview.Format == PixelFormats.Pbgra32, "SVG preview lost native dimensions or transparency");
+        var pixel = new byte[4];
+        preview.CopyPixels(new Int32Rect(0, 0, 1, 1), pixel, 4, 0);
+        Assert(pixel[3] == 0, "SVG background must be transparent");
+        preview.CopyPixels(new Int32Rect(preview.PixelWidth / 2, preview.PixelHeight / 2, 1, 1), pixel, 4, 0);
+        Assert(pixel[3] == 255 && pixel[0] > pixel[2], "SVG gradient did not render");
+        Call(window, "NextImage");
+        Pump(() => !(bool)Get(window, "imageLoading"));
+        Assert(Equals(Get(window, "imagePath"), rasterPath) && surface.Source != null, "SVG did not browse alongside PNG");
+        Call(window, "PreviousImage");
+        Pump(() => !(bool)Get(window, "imageLoading"));
+        Assert(Equals(Get(window, "imagePath"), svgPath) && surface.Source != null, "Browsing back to SVG failed");
+
+        var thumbnail = new ThumbnailCache().GetAsync(svgPath, CancellationToken.None).GetAwaiter().GetResult();
+        Assert(thumbnail != null && thumbnail.PixelWidth == 192 && thumbnail.PixelHeight == 144, "SVG did not produce a sidebar thumbnail");
+        using (var comparison = new ComparisonPane("A", false, "en-US"))
+        {
+            comparison.Load(svgPath);
+            Pump(() => Get(comparison, "bitmap") != null);
+            comparison.ActualSize();
+            Assert(((Image)Get(comparison, "image")).Width == 32 && ((BitmapSource)Get(comparison, "bitmap")).PixelWidth > 32,
+                "SVG comparison lost its native 100% size or sharp preview");
+        }
+        var export = Path.Combine(output, "svg-export.png");
+        ImageProcessingService.SaveDocumentAsync(svgPath, export, 90, false, false, CancellationToken.None).GetAwaiter().GetResult();
+        var bitmap = ImageProcessingService.Decode(export, 0, CancellationToken.None);
+        Assert(bitmap.PixelWidth == 24 && bitmap.PixelHeight == 32, "SVG export lost the rotation or original size");
+
+        var utf16Path = Path.Combine(output, "svg-paper-size.svg");
+        File.WriteAllText(utf16Path, "<svg xmlns='http://www.w3.org/2000/svg' width='2in' height='1in'><text x='5' y='35'>SVG</text></svg>", System.Text.Encoding.Unicode);
+        var textImage = ImageProcessingService.DecodeResult(utf16Path, 96, CancellationToken.None);
+        Assert(textImage.OriginalWidth == 192 && textImage.OriginalHeight == 96 &&
+            textImage.Bitmap.PixelWidth == 96 && textImage.Bitmap.PixelHeight == 48, "SVG unit conversion or preview sizing failed");
+        var textPixels = new byte[96 * 48 * 4];
+        textImage.Bitmap.CopyPixels(textPixels, 96 * 4, 0);
+        Assert(textPixels.Any(value => value > 0), "SVG text did not render");
+
+        var broken = Path.Combine(output, "broken.svg");
+        File.WriteAllText(broken, "<svg");
+        var rejected = false;
+        try { ImageProcessingService.Decode(broken, 0, CancellationToken.None); }
+        catch (InvalidDataException) { rejected = true; }
+        Assert(rejected, "Malformed SVG was accepted");
+        var externalImage = Path.Combine(output, "svg-with-image-link.svg");
+        File.WriteAllText(externalImage, "<svg xmlns='http://www.w3.org/2000/svg' width='32' height='24'>" +
+            "<image width='32' height='24' href='" + System.Security.SecurityElement.Escape(rasterPath) + "'/></svg>");
+        var externalPreview = ImageProcessingService.Decode(externalImage, 0, CancellationToken.None);
+        externalPreview.CopyPixels(new Int32Rect(16, 12, 1, 1), pixel, 4, 0);
+        Assert(pixel[3] == 0, "SVG preview loaded an external image");
+        Console.WriteLine("SVG_VIEWER=PASS; mixedFolder=True; transparency=True; gradient=True; thumbnail=True; comparison=True; export=True; text=True; malformed=True; externalImageIgnored=True");
+    }
+
     [STAThread]
     static int Main(string[] args)
     {
@@ -75,11 +141,14 @@ internal static class ViewerSafetyHarness
                     Assert((after-anchor).Length<0.1,"Zoom anchor moved at angle "+angle+" mirror "+mirror);
                 }
                 var gate=(SemaphoreSlim)typeof(ImageProcessingService).GetField("DecodeGate",BindingFlags.Static|BindingFlags.NonPublic).GetValue(null);
+                ((CancellationTokenSource)Get(w,"preloadCancellation")).Cancel();
+                Set(w,"preloadingTask",null); Call(w,"RemoveImageCache",paths[1]);
                 gate.Wait();gate.Wait();
                 try
                 {
+                    var heldFrame=surface.Source;
                     Call(w,"ShowImage",1);
-                    Assert(surface.Source==null && Get(w,"bitmap")==null,"Old image visible during a new request");
+                    Assert(ReferenceEquals(surface.Source,heldFrame) && surface.Visibility==Visibility.Visible && Get(w,"bitmap")==null,"Loading must retain pixels without enabling edits");
                     Assert(!(bool)w.GetType().GetProperty("CanUseDisplayedImage",F).GetValue(w,null),"Unsafe commands enabled while loading");
                     Call(w,"SaveCurrent");Call(w,"DeleteCurrent");
                     Call(w,"ShowImage",0);
@@ -107,6 +176,8 @@ internal static class ViewerSafetyHarness
                     catch { blocked=true; }
                     Assert(blocked && !File.Exists(destination),"Unsupported codec exported an incomplete placeholder");
                 }
+                Assert(formats.Any(format => format.StartsWith("SVG — sample decoded successfully")), "SVG format probe failed");
+                CheckSvg(w, surface, files, args[0], paths[0]);
                 Console.WriteLine("VIEWER_SAFETY=PASS; toolbar=True; accessibleNames=True; zoomAnchor8Cases=True; pendingState=True; latestRequest=True; corruptFile=True; saveWhileNavigating=True");
             }
             finally {Set(w,"allowExit",true);w.Close();}

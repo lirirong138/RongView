@@ -1,0 +1,12 @@
+[package]
+name = "rongview-svg-renderer"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+resvg = { version = "=0.50.0", default-features = false, features = ["text", "system-fonts", "memmap-fonts", "raster-images"] }
+
+[profile.release]
+strip = true
+lto = true

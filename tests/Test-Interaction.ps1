@@ -1,4 +1,6 @@
-﻿$ErrorActionPreference='Stop'
+﻿param([switch]$PointerStates)
+
+$ErrorActionPreference='Stop'
 $root=Split-Path -Parent $PSScriptRoot
 $out=Join-Path $root 'artifacts\interaction'
 New-Item -ItemType Directory -Force -Path $out | Out-Null
@@ -20,7 +22,8 @@ $framework="$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319"; $wpf=Join-Path $f
 $references=@('System.Xaml.dll','System.Drawing.dll','System.Windows.Forms.dll','Microsoft.VisualBasic.dll') | ForEach-Object { '/reference:'+(Join-Path $framework $_) }
 $references+=@('PresentationCore.dll','PresentationFramework.dll','WindowsBase.dll','UIAutomationProvider.dll','UIAutomationTypes.dll') | ForEach-Object { '/reference:'+(Join-Path $wpf $_) }
 $exe=Join-Path $out 'InteractionHarness.exe'
-& (Join-Path $framework 'csc.exe') /nologo /target:exe /main:InteractionHarness "/out:$exe" $references $sources
+$manifest=Join-Path $root 'src\RongView\Properties\app.manifest'
+& (Join-Path $framework 'csc.exe') /nologo /target:exe /main:InteractionHarness "/win32manifest:$manifest" "/out:$exe" $references $sources
 if($LASTEXITCODE -ne 0) { throw 'Interaction compilation failed' }
 Copy-Item -LiteralPath (Join-Path $root 'assets\icons') -Destination $out -Recurse -Force
 Copy-Item -LiteralPath (Join-Path $root 'assets\format-probes') -Destination $out -Recurse -Force
@@ -28,5 +31,5 @@ $settings=Join-Path $out 'settings'; New-Item -ItemType Directory -Force $settin
 [IO.File]::WriteAllText((Join-Path $settings 'settings.ini'),"Language=zh-CN`nStartWithWindows=false`nMinimizeToTrayOnClose=false`n")
 Remove-Item -LiteralPath (Join-Path $settings 'browse-state.xml') -Force -ErrorAction SilentlyContinue
 $previous=$env:RONGVIEW_APPDATA
-try { $env:RONGVIEW_APPDATA=$settings; & $exe $out | Tee-Object -FilePath (Join-Path $out 'results.txt'); if($LASTEXITCODE -ne 0) {throw 'Interaction probes failed'} }
+try { $env:RONGVIEW_APPDATA=$settings; & $exe $out ([string][bool]$PointerStates) | Tee-Object -FilePath (Join-Path $out 'results.txt'); if($LASTEXITCODE -ne 0) {throw 'Interaction probes failed'} }
 finally { $env:RONGVIEW_APPDATA=$previous }

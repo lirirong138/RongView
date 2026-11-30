@@ -40,6 +40,9 @@ $requiredFiles = @(
     "Uninstall-RongView.cmd",
     "format-probes\sample.webp",
     "format-probes\sample.avif",
+    "format-probes\sample.svg",
+    "svg-renderer\RongView.SvgRenderer.exe",
+    "licenses\resvg-THIRD-PARTY-NOTICES.txt",
     "licenses\Lucide-Feather-Chevrons-LICENSE.txt"
 )
 foreach ($relativePath in $requiredFiles) {
@@ -91,7 +94,7 @@ Test-PowerShellSyntax (Join-Path $PackageRoot "Install-RongView.ps1")
 Test-PowerShellSyntax (Join-Path $PackageRoot "Uninstall-RongView.ps1")
 
 $forbidden = Get-ChildItem -LiteralPath $PackageRoot -Recurse -File | Where-Object {
-    $_.Extension -in @(".cs", ".pdb", ".tmp", ".log", ".key", ".pem", ".pfx", ".dpapi") -or $_.Name -eq "settings.ini"
+    $_.Extension -in @(".cs", ".pdb", ".tmp", ".log", ".key", ".pem", ".pfx", ".dpapi", ".nupkg") -or $_.Name -in @("settings.ini", "mapping.xml", "Mapping.txt", "obfuscation.xml") -or $_.Name -like 'Obfuscar*'
 }
 Assert-True ($forbidden.Count -eq 0) ("Release contains development or user-state files: " + (($forbidden | ForEach-Object FullName) -join ", "))
 

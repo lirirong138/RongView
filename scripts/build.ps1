@@ -40,6 +40,7 @@ if ($runningDistInstances.Count -gt 0) {
     $processIds = ($runningDistInstances | ForEach-Object { $_.Id }) -join ", "
     throw "Close the RongView instance running from dist before building (PID: $processIds)."
 }
+$svgRenderer = & (Join-Path $PSScriptRoot 'build-svg-renderer.ps1')
 if (Test-Path -LiteralPath $resolvedOutDir) {
     Get-ChildItem -LiteralPath $resolvedOutDir -Force | Remove-Item -Recurse -Force
 }
@@ -87,6 +88,9 @@ $updaterSources += @('UpdateProtocol.cs','UpdateTrust.cs') | ForEach-Object { Jo
     "/reference:$(Join-Path $framework 'System.Windows.Forms.dll')" $updaterSources
 if ($LASTEXITCODE -ne 0) { throw 'Updater build failed.' }
 
+$obfuscation = $null
+if ($ProtectedRelease) { $obfuscation = & (Join-Path $PSScriptRoot 'Invoke-Obfuscation.ps1') -BuildDirectory $outDir }
+
 Copy-Item -LiteralPath (Join-Path $packagingRoot "Register-RongView.ps1") -Destination $outDir -Force
 Copy-Item -LiteralPath (Join-Path $packagingRoot "Register-RongView-As-Admin.bat") -Destination $outDir -Force
 Copy-Item -LiteralPath (Join-Path $packagingRoot "Unregister-RongView.ps1") -Destination $outDir -Force
@@ -103,6 +107,9 @@ Copy-Item -LiteralPath (Join-Path $root 'docs\AUTO-UPDATE.md') -Destination (Joi
 
 $iconsDir = Join-Path $assetsRoot "icons"
 Copy-Item -LiteralPath (Join-Path $assetsRoot 'format-probes') -Destination $outDir -Recurse -Force
+$svgRendererDir = Join-Path $outDir 'svg-renderer'
+New-Item -ItemType Directory -Path $svgRendererDir | Out-Null
+Copy-Item -LiteralPath $svgRenderer -Destination (Join-Path $svgRendererDir 'RongView.SvgRenderer.exe')
 if (Test-Path -LiteralPath $iconsDir) {
     Copy-Item -LiteralPath $iconsDir -Destination $outDir -Recurse -Force
 }
@@ -112,12 +119,15 @@ if (Test-Path -LiteralPath $licensesDir) {
     Copy-Item -LiteralPath $licensesDir -Destination $outDir -Recurse -Force
 }
 
-$inputs = @('src\RongView', 'src\Updater', 'assets', 'packaging\windows', 'licenses') | ForEach-Object {
+$inputs = @('src\RongView', 'src\Updater', 'src\SvgRenderer', 'assets', 'packaging\windows', 'licenses') | ForEach-Object {
     Get-ChildItem -LiteralPath (Join-Path $root $_) -Recurse -File |
-        Where-Object { $_.FullName -notmatch '[\\/](bin|obj)[\\/]' }
+        Where-Object { $_.FullName -notmatch '[\\/](bin|obj|target)[\\/]' }
 }
 $inputs += Get-Item -LiteralPath $PSCommandPath
+$inputs += Get-Item -LiteralPath (Join-Path $PSScriptRoot 'build-svg-renderer.ps1')
 $inputs += Get-Item -LiteralPath (Join-Path $root 'scripts\New-PackageIntegrity.ps1')
+$inputs += Get-Item -LiteralPath (Join-Path $root 'scripts\Invoke-Obfuscation.ps1')
+$inputs += Get-Item -LiteralPath (Join-Path $root 'packaging\obfuscation.xml')
 $inputs += Get-Item -LiteralPath (Join-Path $root 'docs\AUTO-UPDATE.md')
 $inputHashes = @($inputs | Sort-Object FullName -Unique | ForEach-Object {
     [ordered]@{ path = $_.FullName.Substring($root.Length + 1).Replace('\','/'); sha256 = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant() }
@@ -139,6 +149,7 @@ $info = [ordered]@{
     executableSha256 = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash.ToLowerInvariant()
     updaterSha256 = (Get-FileHash -LiteralPath (Join-Path $outDir 'RongView.Updater.exe') -Algorithm SHA256).Hash.ToLowerInvariant()
     integrityRequired = [bool]$ProtectedRelease
+    obfuscation = $obfuscation
     inputs = $inputHashes
 }
 $info | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $outDir 'build-info.json') -Encoding UTF8

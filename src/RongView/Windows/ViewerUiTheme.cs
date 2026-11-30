@@ -45,6 +45,7 @@ namespace RongView
                 case "Input": return light ? "#FFFFFF" : "#1A1E24";
                 case "Button": return light ? "#FFFFFF" : "#20252C";
                 case "ButtonBorder": return light ? "#CDD2D4" : "#343B45";
+                case "ButtonHoverBorder": return light ? "#679D8D" : "#578F81";
                 case "Selection": return light ? "#E6F1EE" : "#26332F";
                 case "SelectionHover": return light ? "#EFF5F3" : "#1D2724";
                 case "Accent": return light ? "#2FA17F" : "#4FC5A3";
@@ -105,69 +106,111 @@ namespace RongView
         }
         internal Style ButtonStyle()
         {
+            return CreateButtonStyle(false, false, 7);
+        }
+
+        internal Style ToolbarButtonStyle(bool danger = false, double radius = 7)
+        {
+            return CreateButtonStyle(true, danger, radius);
+        }
+
+        private Style CreateButtonStyle(bool toolbar, bool danger, double radius)
+        {
             var style = new Style(typeof(Button));
-            style.Setters.Add(new Setter(Control.ForegroundProperty, ThemeBrush("Text")));
-            style.Setters.Add(new Setter(Control.BackgroundProperty, ThemeBrush("Button")));
-            style.Setters.Add(new Setter(Control.BorderBrushProperty, ThemeBrush("ButtonBorder")));
+            style.Setters.Add(new Setter(Control.ForegroundProperty, ThemeBrush(danger ? "Danger" : toolbar ? "Icon" : "Text")));
+            style.Setters.Add(new Setter(Control.BackgroundProperty, toolbar ? Brushes.Transparent : ThemeBrush("Button")));
+            style.Setters.Add(new Setter(Control.BorderBrushProperty, toolbar ? Brushes.Transparent : ThemeBrush("ButtonBorder")));
             style.Setters.Add(new Setter(Control.BorderThicknessProperty, new Thickness(1)));
-            style.Setters.Add(new Setter(Control.PaddingProperty, new Thickness(12, 4, 12, 4)));
+            if (!toolbar)
+            {
+                style.Setters.Add(new Setter(Control.PaddingProperty, new Thickness(12, 4, 12, 4)));
+                style.Setters.Add(new Setter(Control.MinHeightProperty, 32.0));
+            }
             style.Setters.Add(new Setter(Control.SnapsToDevicePixelsProperty, true));
             style.Setters.Add(new Setter(Control.FocusVisualStyleProperty, null));
 
-            var border = new FrameworkElementFactory(typeof(Border));
-            border.SetValue(Border.CornerRadiusProperty, new CornerRadius(7));
+            // Keep the rounded outline inside the layout slot at fractional monitor scales.
+            // Changing state never changes the content bounds or the hit area.
+            var grid = new FrameworkElementFactory(typeof(Grid));
+            grid.SetValue(Panel.BackgroundProperty, Brushes.Transparent);
+            var border = new FrameworkElementFactory(typeof(Border), "ButtonFrame");
+            border.SetValue(Border.CornerRadiusProperty, new CornerRadius(radius));
+            border.SetValue(FrameworkElement.MarginProperty, new Thickness(1));
+            border.SetValue(FrameworkElement.UseLayoutRoundingProperty, false);
+            border.SetValue(UIElement.SnapsToDevicePixelsProperty, false);
+            border.SetValue(UIElement.IsHitTestVisibleProperty, false);
             border.SetBinding(Border.BackgroundProperty, new Binding("Background") { RelativeSource = RelativeSource.TemplatedParent });
             border.SetBinding(Border.BorderBrushProperty, new Binding("BorderBrush") { RelativeSource = RelativeSource.TemplatedParent });
             border.SetBinding(Border.BorderThicknessProperty, new Binding("BorderThickness") { RelativeSource = RelativeSource.TemplatedParent });
+            grid.AppendChild(border);
 
             var content = new FrameworkElementFactory(typeof(ContentPresenter));
             content.SetValue(ContentPresenter.HorizontalAlignmentProperty, HorizontalAlignment.Center);
             content.SetValue(ContentPresenter.VerticalAlignmentProperty, VerticalAlignment.Center);
             content.SetBinding(ContentPresenter.MarginProperty, new Binding("Padding") { RelativeSource = RelativeSource.TemplatedParent });
-            border.AppendChild(content);
+            grid.AppendChild(content);
 
-            var template = new ControlTemplate(typeof(Button)) { VisualTree = border };
+            var template = new ControlTemplate(typeof(Button)) { VisualTree = grid };
             style.Setters.Add(new Setter(Control.TemplateProperty, template));
+            if (!toolbar)
+            {
+                var primary = new Trigger { Property = FrameworkElement.TagProperty, Value = "PrimarySettingsButton" };
+                primary.Setters.Add(new Setter(Control.ForegroundProperty, ThemeBrush("AccentText")));
+                AddButtonFrameColors(primary.Setters, "Accent", "Accent");
+                template.Triggers.Add(primary);
+            }
 
-            var hover = new Trigger { Property = UIElement.IsMouseOverProperty, Value = true };
-            hover.Setters.Add(new Setter(Control.BackgroundProperty, ThemeBrush("Hover")));
-            hover.Setters.Add(new Setter(Control.BorderBrushProperty, ThemeBrush("CheckBoxHoverBorder")));
-            style.Triggers.Add(hover);
-
-            var pressed = new Trigger { Property = ButtonBase.IsPressedProperty, Value = true };
-            pressed.Setters.Add(new Setter(Control.BackgroundProperty, ThemeBrush("Pressed")));
-            pressed.Setters.Add(new Setter(Control.BorderBrushProperty, ThemeBrush("Focus")));
-            style.Triggers.Add(pressed);
-
-            var primary = new Trigger { Property = FrameworkElement.TagProperty, Value = "PrimarySettingsButton" };
-            primary.Setters.Add(new Setter(Control.ForegroundProperty, ThemeBrush("AccentText")));
-            primary.Setters.Add(new Setter(Control.BackgroundProperty, ThemeBrush("Accent")));
-            primary.Setters.Add(new Setter(Control.BorderBrushProperty, ThemeBrush("Accent")));
-            style.Triggers.Add(primary);
-
-            var primaryHover = new MultiTrigger();
-            primaryHover.Conditions.Add(new Condition { Property = FrameworkElement.TagProperty, Value = "PrimarySettingsButton" });
-            primaryHover.Conditions.Add(new Condition { Property = UIElement.IsMouseOverProperty, Value = true });
-            primaryHover.Setters.Add(new Setter(Control.BackgroundProperty, ThemeBrush("AccentHover")));
-            primaryHover.Setters.Add(new Setter(Control.BorderBrushProperty, ThemeBrush("AccentHover")));
-            style.Triggers.Add(primaryHover);
-
-            var primaryPressed = new MultiTrigger();
-            primaryPressed.Conditions.Add(new Condition { Property = FrameworkElement.TagProperty, Value = "PrimarySettingsButton" });
-            primaryPressed.Conditions.Add(new Condition { Property = ButtonBase.IsPressedProperty, Value = true });
-            primaryPressed.Setters.Add(new Setter(Control.BackgroundProperty, ThemeBrush("AccentPressed")));
-            primaryPressed.Setters.Add(new Setter(Control.BorderBrushProperty, ThemeBrush("AccentPressed")));
-            style.Triggers.Add(primaryPressed);
+            AddButtonState(template, UIElement.IsMouseOverProperty, "Hover", "ButtonHoverBorder", toolbar && !danger ? "IconHover" : null);
+            if (toolbar)
+                AddButtonState(template, Selector.IsSelectedProperty, "Selection", "ButtonHoverBorder", danger ? null : "IconHover");
+            AddButtonState(template, ButtonBase.IsPressedProperty, "Pressed", "Focus", toolbar && !danger ? "IconPressed" : null);
+            if (!toolbar)
+            {
+                AddPrimaryButtonState(template, UIElement.IsMouseOverProperty, "AccentHover");
+                AddPrimaryButtonState(template, ButtonBase.IsPressedProperty, "AccentPressed");
+            }
 
             var disabled = new Trigger { Property = UIElement.IsEnabledProperty, Value = false };
-            disabled.Setters.Add(new Setter(Control.OpacityProperty, 0.55));
+            disabled.Setters.Add(new Setter(Control.OpacityProperty, toolbar ? 0.45 : 0.55));
             style.Triggers.Add(disabled);
             var focus = new Trigger { Property = UIElement.IsKeyboardFocusedProperty, Value = true };
-            focus.Setters.Add(new Setter(Control.BorderBrushProperty, ThemeBrush("Focus")));
-            focus.Setters.Add(new Setter(Control.BorderThicknessProperty, new Thickness(2)));
-            style.Triggers.Add(focus);
-            style.Setters.Add(new Setter(Control.MinHeightProperty, 32.0));
+            focus.Setters.Add(new Setter(Border.BorderBrushProperty, ThemeBrush("Focus"), "ButtonFrame"));
+            template.Triggers.Add(focus);
+            if (!toolbar)
+            {
+                var primaryFocus = new MultiTrigger();
+                primaryFocus.Conditions.Add(new Condition(FrameworkElement.TagProperty, "PrimarySettingsButton"));
+                primaryFocus.Conditions.Add(new Condition(UIElement.IsKeyboardFocusedProperty, true));
+                primaryFocus.Setters.Add(new Setter(Border.BorderBrushProperty, ThemeBrush("AccentText"), "ButtonFrame"));
+                template.Triggers.Add(primaryFocus);
+            }
             return style;
+        }
+
+        private void AddButtonState(ControlTemplate template, DependencyProperty property, string background, string outline, string foreground)
+        {
+            var trigger = new MultiTrigger();
+            trigger.Conditions.Add(new Condition(UIElement.IsEnabledProperty, true));
+            trigger.Conditions.Add(new Condition(property, true));
+            AddButtonFrameColors(trigger.Setters, background, outline);
+            if (foreground != null) trigger.Setters.Add(new Setter(Control.ForegroundProperty, ThemeBrush(foreground)));
+            template.Triggers.Add(trigger);
+        }
+
+        private void AddPrimaryButtonState(ControlTemplate template, DependencyProperty property, string accent)
+        {
+            var trigger = new MultiTrigger();
+            trigger.Conditions.Add(new Condition(FrameworkElement.TagProperty, "PrimarySettingsButton"));
+            trigger.Conditions.Add(new Condition(UIElement.IsEnabledProperty, true));
+            trigger.Conditions.Add(new Condition(property, true));
+            AddButtonFrameColors(trigger.Setters, accent, accent);
+            template.Triggers.Add(trigger);
+        }
+
+        private void AddButtonFrameColors(SetterBaseCollection setters, string background, string outline)
+        {
+            setters.Add(new Setter(Border.BackgroundProperty, ThemeBrush(background), "ButtonFrame"));
+            setters.Add(new Setter(Border.BorderBrushProperty, ThemeBrush(outline), "ButtonFrame"));
         }
     }
 }

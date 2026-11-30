@@ -28,7 +28,9 @@ namespace RongView
         private readonly Border imageFrame = new Border();
         private readonly Image image = new Image();
         private readonly StackPanel toolbar = new StackPanel();
-        private readonly BitmapSource originalSource;
+        private BitmapSource originalSource;
+        private double originalDisplayWidth;
+        private double originalDisplayHeight;
         private BitmapSource source;
         private double displayBaseWidth;
         private double displayBaseHeight;
@@ -55,6 +57,8 @@ namespace RongView
             this.source = source;
             displayBaseWidth = Math.Max(1, displayWidth);
             displayBaseHeight = Math.Max(1, displayHeight);
+            originalDisplayWidth = displayBaseWidth;
+            originalDisplayHeight = displayBaseHeight;
             WindowStyle = WindowStyle.None;
             ResizeMode = ResizeMode.NoResize;
             AllowsTransparency = true;
@@ -122,7 +126,13 @@ namespace RongView
             };
             PreviewKeyDown += (s, e) =>
             {
+                if (Keyboard.Modifiers != ModifierKeys.None) return;
                 if (e.Key == Key.Escape) Close();
+                else if (e.Key == Key.OemOpenBrackets) RotateImage(-90);
+                else if (e.Key == Key.OemCloseBrackets) RotateImage(90);
+                else if (e.Key == Key.M) MirrorImage();
+                else return;
+                e.Handled = true;
             };
             Loaded += (s, e) =>
             {
@@ -154,6 +164,8 @@ namespace RongView
                 MinWidth = 44,
                 Margin = new Thickness(2),
                 Padding = new Thickness(6, 2, 6, 2),
+                Style = new ViewerUiTheme(false).ToolbarButtonStyle(radius: 5),
+                Cursor = Cursors.Hand,
                 Foreground = Brushes.White,
                 Background = new SolidColorBrush(Color.FromArgb(80, 255, 255, 255)),
                 BorderBrush = new SolidColorBrush(Color.FromArgb(90, 255, 255, 255))
@@ -184,6 +196,9 @@ namespace RongView
                 scale = 1.0;
                 displayBaseWidth = Math.Max(1, source.PixelWidth);
                 displayBaseHeight = Math.Max(1, source.PixelHeight);
+                originalSource = source;
+                originalDisplayWidth = displayBaseWidth;
+                originalDisplayHeight = displayBaseHeight;
             }
             UpdateSize();
         }
@@ -192,6 +207,43 @@ namespace RongView
         {
             scale = Math.Max(0.1, Math.Min(8.0, value));
             UpdateSize();
+        }
+
+        private void RotateImage(int angle)
+        {
+            TransformImage(new RotateTransform(angle), true);
+        }
+
+        private void MirrorImage()
+        {
+            // Mirror the image as currently displayed, including previous rotations.
+            TransformImage(new ScaleTransform(-1, 1), false);
+        }
+
+        private void TransformImage(Transform transform, bool swapDimensions)
+        {
+            // Materialize once: repeated operations must not retain a bitmap chain.
+            // Copy/save already use source, so exported pixels match the displayed image.
+            var transformed = new WriteableBitmap(new TransformedBitmap(source, transform));
+            transformed.Freeze();
+            double centerX = Left + Width / 2, centerY = Top + Height / 2;
+            if (swapDimensions)
+            {
+                double width = displayBaseWidth;
+                displayBaseWidth = displayBaseHeight;
+                displayBaseHeight = width;
+            }
+            SetSource(transformed, false);
+            MoveInsideScreen(centerX - Width / 2, centerY - Height / 2);
+        }
+
+        private void RestoreOriginal()
+        {
+            double centerX = Left + Width / 2, centerY = Top + Height / 2;
+            displayBaseWidth = originalDisplayWidth;
+            displayBaseHeight = originalDisplayHeight;
+            SetSource(originalSource, false);
+            MoveInsideScreen(centerX - Width / 2, centerY - Height / 2);
         }
 
         private void FitToScreen()
@@ -256,8 +308,9 @@ namespace RongView
         private void MoveInsideScreen(double desiredLeft, double desiredTop)
         {
             var bounds = GetVirtualScreenBounds();
-            var width = Math.Max(ActualWidth > 1 ? ActualWidth : Width, 1);
-            var height = Math.Max(ActualHeight > 1 ? ActualHeight : Height, 1);
+            // Width/Height are updated before WPF lays out a rotated window.
+            var width = Math.Max(Width, 1);
+            var height = Math.Max(Height, 1);
 
             var minLeft = bounds.Left;
             var minTop = bounds.Top;
@@ -270,6 +323,13 @@ namespace RongView
 
         private void ShowContextMenu()
         {
+            var menu = CreateContextMenu();
+            menu.PlacementTarget = this;
+            menu.IsOpen = true;
+        }
+
+        private ContextMenu CreateContextMenu()
+        {
             var menu = new ContextMenu();
             var tip = new MenuItem { Header = "滚轮缩放 · 拖拽移动 · Esc 关闭", IsEnabled = false };
             menu.Items.Add(tip);
@@ -277,6 +337,11 @@ namespace RongView
 
             AddMenuItem(menu, "复制图像", (s, e) => CopySourceToClipboard());
             AddMenuItem(menu, "图像另存为...", (s, e) => SaveAsPng());
+            menu.Items.Add(new Separator());
+
+            AddMenuItem(menu, "向左旋转 90°", (s, e) => RotateImage(-90)).InputGestureText = "[";
+            AddMenuItem(menu, "向右旋转 90°", (s, e) => RotateImage(90)).InputGestureText = "]";
+            AddMenuItem(menu, "水平镜像", (s, e) => MirrorImage()).InputGestureText = "M";
             menu.Items.Add(new Separator());
 
             var toolbarItem = AddMenuItem(menu, "显示工具条", (s, e) => ToggleToolbar());
@@ -311,7 +376,7 @@ namespace RongView
             menu.Items.Add(new Separator());
 
             menu.Items.Add(CreateSizeMenu());
-            menu.IsOpen = true;
+            return menu;
         }
 
         private MenuItem CreateZoomMenu()
@@ -346,7 +411,7 @@ namespace RongView
         private MenuItem CreateProcessingMenu()
         {
             var menu = new MenuItem { Header = "图像处理" };
-            AddMenuItem(menu, "原图", (s, e) => SetSource(originalSource, false));
+            AddMenuItem(menu, "原图", (s, e) => RestoreOriginal());
             AddMenuItem(menu, "灰度", (s, e) => SetSource(CreateGrayscaleBitmap(source), false));
             AddMenuItem(menu, "反色", (s, e) => SetSource(CreateInvertedBitmap(source), false));
             return menu;

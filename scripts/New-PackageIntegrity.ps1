@@ -12,6 +12,15 @@ try {
     $trust = [IO.File]::ReadAllText((Join-Path $root 'src\RongView\Services\UpdateTrust.cs'))
     if (-not $trust.Contains('"' + $rsa.ToXmlString($false) + '"')) { throw 'Signing key does not match the pinned public key.' }
     $payload = [xml]'<Files product="RongView"/>'
+    $exe = Join-Path $PackageRoot 'RongView.exe'
+    $info = (Get-Item -LiteralPath $exe).VersionInfo
+    $assemblyVersion = [Reflection.AssemblyName]::GetAssemblyName($exe).Version.ToString()
+    if ($info.ProductName -ne '荣学长看图 / RongView' -or $info.CompanyName -ne 'RongView' -or $info.LegalCopyright -ne 'Copyright © 2026 RongView') {
+        throw 'Refusing to sign an unexpected application identity.'
+    }
+    foreach ($attribute in @{entryPoint='RongView.exe'; title='RongView'; displayName=$info.ProductName; publisher=$info.CompanyName; copyright=$info.LegalCopyright; version=$info.ProductVersion; assemblyVersion=$assemblyVersion}.GetEnumerator()) {
+        $payload.DocumentElement.SetAttribute($attribute.Key, $attribute.Value)
+    }
     foreach ($file in Get-ChildItem -LiteralPath $PackageRoot -Recurse -File | Sort-Object FullName) {
         $relative = $file.FullName.Substring($PackageRoot.Length + 1).Replace('\','/')
         if ($relative -in @('integrity.xml','SHA256SUMS.txt')) { continue }
@@ -22,7 +31,7 @@ try {
     }
     $bytes = [Text.Encoding]::UTF8.GetBytes($payload.OuterXml)
     $signature = $rsa.SignData($bytes, [Security.Cryptography.CryptoConfig]::MapNameToOID('SHA256'))
-    $envelope = [xml]'<RongViewIntegrity schema="1"><Payload/><Signature/></RongViewIntegrity>'
+    $envelope = [xml]'<RongViewIntegrity schema="2"><Payload/><Signature/></RongViewIntegrity>'
     $envelope.DocumentElement.Payload = [Convert]::ToBase64String($bytes)
     $envelope.DocumentElement.Signature = [Convert]::ToBase64String($signature)
     if ([Text.Encoding]::UTF8.GetByteCount($envelope.OuterXml) -gt 65536) { throw 'Integrity manifest exceeds runtime limit.' }

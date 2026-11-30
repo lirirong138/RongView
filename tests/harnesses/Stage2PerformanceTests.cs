@@ -131,6 +131,7 @@ namespace RongView
             portraitSource.Freeze();
             ImageProcessingService.SaveAsync(portraitPath, portraitSource, "PNG", 95, CancellationToken.None).GetAwaiter().GetResult();
             var portraitPreview = ImageProcessingService.DecodeResultAsync(portraitPath, 512, CancellationToken.None).GetAwaiter().GetResult();
+            Assert(portraitPreview.OriginalWidth == 256 && portraitPreview.OriginalHeight == 1536, "Preview lost original dimensions.");
             Assert(portraitPreview.Bitmap.PixelHeight <= 512 && portraitPreview.Bitmap.PixelHeight >= 500 && portraitPreview.Bitmap.PixelWidth <= 86,
                 "Portrait preview was not constrained by its longest edge: " + portraitPreview.Bitmap.PixelWidth + "x" + portraitPreview.Bitmap.PixelHeight);
 
@@ -178,6 +179,9 @@ namespace RongView
                 var decoded = ImageProcessingService.DecodeResult(path, 0, CancellationToken.None);
                 Assert(decoded.Bitmap.IsFrozen && decoded.IsFullResolution, "Full-resolution output contract changed.");
                 Assert(decoded.Bitmap.PixelWidth == (orientation >= 5 ? 40 : 80) && decoded.Bitmap.PixelHeight == (orientation >= 5 ? 80 : 40), "EXIF dimensions incorrect.");
+                var thumbnail = ImageProcessingService.DecodeResult(path, 20, CancellationToken.None);
+                Assert(thumbnail.OriginalWidth == decoded.Bitmap.PixelWidth && thumbnail.OriginalHeight == decoded.Bitmap.PixelHeight,
+                    "Oriented preview lost original dimensions.");
                 // The decoder and metadata reader must both release the file immediately.
                 using (File.Open(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None)) { }
             }

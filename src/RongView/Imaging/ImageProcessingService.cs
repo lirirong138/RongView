@@ -13,6 +13,8 @@ namespace RongView
     {
         public BitmapSource Bitmap { get; set; }
         public bool IsFullResolution { get; set; }
+        public int OriginalWidth { get; set; }
+        public int OriginalHeight { get; set; }
     }
 
     internal sealed class MultiFrameExportException : InvalidOperationException
@@ -25,18 +27,18 @@ namespace RongView
         private static readonly SemaphoreSlim DecodeGate = new SemaphoreSlim(2, 2);
         private static readonly SemaphoreSlim OutputGate = new SemaphoreSlim(1, 1);
 
-        public static async Task<BitmapSource> DecodeAsync(string path, int decodeWidth, CancellationToken cancellationToken)
+        public static async Task<BitmapSource> DecodeAsync(string path, int decodeWidth, CancellationToken cancellationToken, bool upscaleSvg = false)
         {
-            var result = await DecodeResultAsync(path, decodeWidth, cancellationToken).ConfigureAwait(false);
+            var result = await DecodeResultAsync(path, decodeWidth, cancellationToken, upscaleSvg).ConfigureAwait(false);
             return result.Bitmap;
         }
 
-        public static async Task<ImageDecodeResult> DecodeResultAsync(string path, int maxDimension, CancellationToken cancellationToken)
+        public static async Task<ImageDecodeResult> DecodeResultAsync(string path, int maxDimension, CancellationToken cancellationToken, bool upscaleSvg = false)
         {
             await DecodeGate.WaitAsync(cancellationToken).ConfigureAwait(false);
             try
             {
-                return await Task.Run(() => DecodeResult(path, maxDimension, cancellationToken), cancellationToken).ConfigureAwait(false);
+                return await Task.Run(() => DecodeResult(path, maxDimension, cancellationToken, upscaleSvg), cancellationToken).ConfigureAwait(false);
             }
             finally
             {
@@ -49,16 +51,20 @@ namespace RongView
             return DecodeResult(path, decodeWidth, cancellationToken).Bitmap;
         }
 
-        public static ImageDecodeResult DecodeResult(string path, int maxDimension, CancellationToken cancellationToken)
+        public static ImageDecodeResult DecodeResult(string path, int maxDimension, CancellationToken cancellationToken, bool upscaleSvg = false)
         {
             cancellationToken.ThrowIfCancellationRequested();
             BitmapSource source;
             var effectiveDecodeWidth = 0;
+            int originalWidth, originalHeight;
             var extension = Path.GetExtension(path);
+            if (string.Equals(extension, SvgImageDecoder.Extension, StringComparison.OrdinalIgnoreCase))
+                return SvgImageDecoder.Decode(path, maxDimension, upscaleSvg, cancellationToken);
             if (string.Equals(extension, ".gif", StringComparison.OrdinalIgnoreCase))
             {
                 using (var gif = new GifFrameReader(path))
                 {
+                    originalWidth = gif.Width; originalHeight = gif.Height;
                     effectiveDecodeWidth = CalculateDecodePixelWidth(gif.Width, gif.Height, maxDimension);
                     source = gif.RenderFrame(0, maxDimension);
                 }
@@ -69,6 +75,7 @@ namespace RongView
                 int width;
                 int height;
                 PsdDecoder.ReadDimensions(path, out width, out height);
+                originalWidth = width; originalHeight = height;
                 effectiveDecodeWidth = CalculateDecodePixelWidth(width, height, maxDimension);
                 cancellationToken.ThrowIfCancellationRequested();
                 source = PsdDecoder.Decode(path, effectiveDecodeWidth, cancellationToken);
@@ -78,6 +85,7 @@ namespace RongView
                 int width;
                 int height;
                 ReadPixelDimensions(path, out width, out height);
+                originalWidth = width; originalHeight = height;
                 effectiveDecodeWidth = CalculateDecodePixelWidth(width, height, maxDimension);
                 cancellationToken.ThrowIfCancellationRequested();
                 using (var stream = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
@@ -94,13 +102,17 @@ namespace RongView
                     loaded.Freeze();
                     source = loaded;
                 }
-                source = ApplyExifOrientation(source, path);
+                bool swapAxes;
+                source = ApplyExifOrientation(source, path, out swapAxes);
+                if (swapAxes) { originalWidth = height; originalHeight = width; }
             }
             cancellationToken.ThrowIfCancellationRequested();
             return new ImageDecodeResult
             {
                 Bitmap = source,
-                IsFullResolution = effectiveDecodeWidth <= 0
+                IsFullResolution = effectiveDecodeWidth <= 0,
+                OriginalWidth = originalWidth,
+                OriginalHeight = originalHeight
             };
         }
 
@@ -172,7 +184,7 @@ namespace RongView
         public static int ReadFrameCount(string path)
         {
             var extension = Path.GetExtension(path).ToLowerInvariant();
-            if (extension == ".psd" || extension == ".psb") return 1;
+            if (extension == ".psd" || extension == ".psb" || extension == SvgImageDecoder.Extension) return 1;
             using (var stream = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read))
                 return BitmapDecoder.Create(stream, BitmapCreateOptions.DelayCreation, BitmapCacheOption.None).Frames.Count;
         }
@@ -213,6 +225,8 @@ namespace RongView
                         }, cancellationToken);
                         return true;
                     }
+                    if (CanonicalExtension(targetPath) == SvgImageDecoder.Extension)
+                        throw new NotSupportedException("SVG is supported for viewing and raster export.");
                     if (ReadFrameCount(sourcePath) > 1 && (!exportCurrentFrame || SamePath(sourcePath, targetPath)))
                         throw new MultiFrameExportException();
                     var source = ApplyTransforms(DecodeDocumentPixels(sourcePath, cancellationToken), angle, mirrored);
@@ -229,7 +243,8 @@ namespace RongView
         private static BitmapSource DecodeDocumentPixels(string path, CancellationToken token)
         {
             var extension = CanonicalExtension(path);
-            if (extension == ".psd" || extension == ".psb" || extension == ".gif") return Decode(path, 0, token);
+            if (extension == ".psd" || extension == ".psb" || extension == ".gif" || extension == SvgImageDecoder.Extension)
+                return Decode(path, 0, token);
             token.ThrowIfCancellationRequested();
             int expectedWidth; int expectedHeight;
             ReadPixelDimensions(path, out expectedWidth, out expectedHeight);
@@ -357,12 +372,20 @@ namespace RongView
 
         private static BitmapSource ApplyExifOrientation(BitmapSource source, string path)
         {
+            bool swapAxes;
+            return ApplyExifOrientation(source, path, out swapAxes);
+        }
+
+        private static BitmapSource ApplyExifOrientation(BitmapSource source, string path, out bool swapAxes)
+        {
+            swapAxes = false;
             if (source == null || string.IsNullOrWhiteSpace(path)) return source;
             var extension = Path.GetExtension(path);
             if (!new[] { ".jpg", ".jpeg", ".jpe", ".jfif", ".tif", ".tiff" }.Contains(extension, StringComparer.OrdinalIgnoreCase)) return source;
 
             ushort orientation;
             if (!TryReadExifOrientation(path, out orientation) || orientation <= 1 || orientation > 8) return source;
+            swapAxes = orientation >= 5;
 
             var transforms = new TransformGroup();
             switch (orientation)
@@ -408,7 +431,8 @@ namespace RongView
                 BitmapMetadata metadata = null;
                 System.Collections.ObjectModel.ReadOnlyCollection<ColorContext> colors = null;
                 var metadataPath = metadataSourcePath;
-                if (!string.IsNullOrEmpty(metadataPath) && CanonicalExtension(metadataPath) != ".psd" && CanonicalExtension(metadataPath) != ".psb")
+                var metadataExtension = string.IsNullOrEmpty(metadataPath) ? "" : CanonicalExtension(metadataPath);
+                if (metadataExtension != "" && metadataExtension != ".psd" && metadataExtension != ".psb" && metadataExtension != SvgImageDecoder.Extension)
                 {
                     metadataStream = File.Open(metadataPath, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
                     {

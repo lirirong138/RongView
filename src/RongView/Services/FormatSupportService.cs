@@ -12,7 +12,7 @@ namespace RongView
         {
             var results = new List<string>();
             var folder = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "format-probes");
-            foreach (var extension in new[] { "jpg", "png", "bmp", "gif", "tif", "ico", "webp", "avif" })
+            foreach (var extension in new[] { "jpg", "png", "bmp", "gif", "tif", "ico", "webp", "avif", "svg" })
             {
                 var path = Path.Combine(folder, "sample." + extension);
                 if (!File.Exists(path)) { results.Add(extension.ToUpperInvariant() + (english ? " — test sample unavailable" : " — 检测样本缺失")); continue; }
@@ -23,7 +23,13 @@ namespace RongView
                         throw new InvalidDataException("Unexpected sample dimensions.");
                     results.Add(extension.ToUpperInvariant() + (english ? " — sample decoded successfully" : " — 本机样本解码成功") + " (" + bitmap.PixelWidth + "×" + bitmap.PixelHeight + ")");
                 }
-                catch { results.Add(extension.ToUpperInvariant() + (english ? " — sample could not be decoded; a system codec may be required" : " — 样本未能解码，可能需要安装系统图像扩展")); }
+                catch
+                {
+                    var hint = extension == "svg"
+                        ? (english ? " — sample could not be decoded; check that the program files are complete" : " — 样本未能解码，请检查程序文件是否完整")
+                        : (english ? " — sample could not be decoded; a system codec may be required" : " — 样本未能解码，可能需要安装系统图像扩展");
+                    results.Add(extension.ToUpperInvariant() + hint);
+                }
             }
             results.Add(english ? "PSD / PSB — composite preview only; layers are not loaded or overwritten" : "PSD / PSB — 仅合成预览，不读取或覆盖图层");
             results.Add(english ? "HEIC / HEIF / RAW — validate with your own sample; camera/encoding variants depend on installed codecs" : "HEIC / HEIF / RAW — 请用实际文件检测；相机型号与编码变体取决于系统解码器");

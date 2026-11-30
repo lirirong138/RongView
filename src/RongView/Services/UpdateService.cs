@@ -10,12 +10,17 @@ using System.Xml;
 namespace RongView
 {
     internal enum UpdateStatus { Idle, Checking, Available, Downloading, Ready, Current, Unavailable, Failed }
+    internal enum UpdateCheckFrequency { Weekly, Monthly }
 
     internal sealed class UpdateService
     {
-        internal bool CheckAutomatically = true, DownloadAutomatically = true;
-        internal string SkippedVersion = "";
-        internal DateTime LastCheckUtc;
+        private UpdateCheckFrequency checkFrequency = UpdateCheckFrequency.Weekly;
+        internal UpdateCheckFrequency CheckFrequency
+        {
+            get { return checkFrequency; }
+            set { checkFrequency = value == UpdateCheckFrequency.Monthly ? value : UpdateCheckFrequency.Weekly; }
+        }
+        internal DateTime LastCheckUtc, LastAttemptUtc;
         internal UpdateRelease Release;
         internal UpdateStatus Status;
         internal string Error = "";
@@ -39,11 +44,11 @@ namespace RongView
             {
                 if (!File.Exists(settingsPath)) return;
                 var root = UpdateProtocol.ReadXml(UpdateProtocol.ReadManifestFile(settingsPath)).DocumentElement;
-                CheckAutomatically = root.GetAttribute("check") != "false";
-                DownloadAutomatically = root.GetAttribute("download") != "false";
-                SkippedVersion = root.GetAttribute("skip");
+                // Legacy off/skip preferences no longer disable required update checks.
+                CheckFrequency = root.GetAttribute("frequency") == "monthly" ? UpdateCheckFrequency.Monthly : UpdateCheckFrequency.Weekly;
                 DateTime parsed;
                 if (DateTime.TryParse(root.GetAttribute("checkedUtc"), null, System.Globalization.DateTimeStyles.RoundtripKind, out parsed)) LastCheckUtc = parsed.ToUniversalTime();
+                if (DateTime.TryParse(root.GetAttribute("attemptedUtc"), null, System.Globalization.DateTimeStyles.RoundtripKind, out parsed)) LastAttemptUtc = parsed.ToUniversalTime();
             }
             catch (Exception ex) { RongViewDiagnostics.LogException("Update.Settings.Load", ex); }
         }
@@ -53,10 +58,9 @@ namespace RongView
             lock (preferencesLock)
             {
             var doc = new XmlDocument(); var root = doc.CreateElement("Updates"); doc.AppendChild(root);
-            root.SetAttribute("check", CheckAutomatically ? "true" : "false");
-            root.SetAttribute("download", DownloadAutomatically ? "true" : "false");
-            root.SetAttribute("skip", SkippedVersion);
+            root.SetAttribute("frequency", CheckFrequency == UpdateCheckFrequency.Monthly ? "monthly" : "weekly");
             root.SetAttribute("checkedUtc", LastCheckUtc.ToString("o"));
+            root.SetAttribute("attemptedUtc", LastAttemptUtc.ToString("o"));
             Directory.CreateDirectory(Path.GetDirectoryName(settingsPath));
             UpdateProtocol.AtomicWrite(settingsPath, Encoding.UTF8.GetBytes(doc.OuterXml));
             }
@@ -64,7 +68,11 @@ namespace RongView
 
         internal bool IsDue(DateTime now)
         {
-            return CheckAutomatically && !Busy && (LastCheckUtc > now || now - LastCheckUtc >= TimeSpan.FromHours(24));
+            // A failed attempt retries after a day, without postponing the regular schedule
+            // for a full week/month. Manual checks deliberately bypass this due check.
+            if (Busy || (LastAttemptUtc <= now && now - LastAttemptUtc < TimeSpan.FromHours(24))) return false;
+            if (LastCheckUtc == DateTime.MinValue || LastCheckUtc > now) return true;
+            return now >= (CheckFrequency == UpdateCheckFrequency.Monthly ? LastCheckUtc.AddMonths(1) : LastCheckUtc.AddDays(7));
         }
 
         internal void Notify() { var callback = Changed; if (callback != null) callback(); }
@@ -87,19 +95,20 @@ namespace RongView
 
         internal async Task CheckAsync(bool manual, CancellationToken cancellation)
         {
+            if (!manual && !IsDue(DateTime.UtcNow)) return;
             if (Interlocked.CompareExchange(ref busy, 1, 0) != 0) return;
             Status = UpdateStatus.Checking; Error = ""; Notify();
             try
             {
                 await Task.Run(() => {
                     Directory.CreateDirectory(CacheDirectory);
-                    // Record attempts as well as successes; offline users must not be retried every hour.
-                    LastCheckUtc = DateTime.UtcNow; SavePreferences();
+                    LastAttemptUtc = DateTime.UtcNow; SavePreferences();
                     byte[] bytes;
                     using (var stream = new MemoryStream())
                     { fetch(UpdateProtocol.FeedUrl, stream, UpdateProtocol.MaxManifestBytes, null, cancellation); bytes = stream.ToArray(); }
                     var found = UpdateProtocol.Verify(bytes, UpdateTrust.PublicKey);
                     cancellation.ThrowIfCancellationRequested();
+                    LastCheckUtc = DateTime.UtcNow; SavePreferences();
                     Release = found;
                     if (UpdateProtocol.ParseVersion(found.Version) <= UpdateProtocol.ParseVersion(currentVersion))
                     { Status = UpdateStatus.Current; Release = null; return; }
@@ -130,8 +139,7 @@ namespace RongView
                 catch (Exception ex) { RongViewDiagnostics.LogException("Update.CachedFallback", ex); }
                 Notify();
             }
-            if (!cancellation.IsCancellationRequested && Status == UpdateStatus.Available && DownloadAutomatically &&
-                (manual || Release.Version != SkippedVersion)) await DownloadAsync(cancellation);
+            if (!cancellation.IsCancellationRequested && Status == UpdateStatus.Available) await DownloadAsync(cancellation);
         }
 
         internal async Task DownloadAsync(CancellationToken cancellation)

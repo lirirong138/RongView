@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Obfuscator>
+  <!-- Paths are supplied by Invoke-Obfuscation.ps1; mapping stays outside the package. -->
+  <Var name="InPath" value="INPUT" />
+  <Var name="OutPath" value="OUTPUT" />
+  <Var name="LogFile" value="MAPPING" />
+  <Var name="XmlMapping" value="true" />
+  <Var name="KeepPublicApi" value="true" />
+  <Var name="HidePrivateApi" value="true" />
+  <Var name="HideStrings" value="true" />
+  <!-- WPF bindings and serializers address properties/events by name. -->
+  <Var name="RenameProperties" value="false" />
+  <Var name="KeepProperties" value="true" />
+  <Var name="RenameEvents" value="false" />
+  <Var name="ReuseNames" value="false" />
+  <Var name="RegenerateDebugInfo" value="false" />
+  <AssemblySearchPath path="FRAMEWORK" />
+  <AssemblySearchPath path="WPF" />
+  <Module file="MAIN">
+    <!-- Native entry points and marshaled field layouts remain explicit. -->
+    <SkipType name="RongView.NativeMethods" skipMethods="true" skipFields="true" skipProperties="true" skipEvents="true" skipStringHiding="false" />
+  </Module>
+  <Module file="UPDATER" />
+</Obfuscator>

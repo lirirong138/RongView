@@ -4,29 +4,35 @@ using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using RongView;
+using Drawing = System.Drawing;
 
 internal static class InteractionHarness
 {
+    [DllImport("user32.dll", EntryPoint = "mouse_event")]
+    static extern void SendMouseButton(uint flags, uint x, uint y, uint data, UIntPtr extra);
+
     const BindingFlags F = BindingFlags.Instance | BindingFlags.NonPublic;
     static object Get(object w, string f) { return w.GetType().GetField(f, F).GetValue(w); }
     static void Set(object w, string f, object value) { w.GetType().GetField(f, F).SetValue(w, value); }
     static object Call(object w, string name, params object[] args) { return w.GetType().GetMethod(name, F).Invoke(w, args); }
     static void Assert(bool value, string message) { if (!value) throw new Exception(message); }
-    static void Pump(Func<bool> done)
+    static void Pump(Func<bool> done, string operation = "Operation")
     {
         var watch = Stopwatch.StartNew(); var frame = new DispatcherFrame();
         var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(15) };
         timer.Tick += (s, e) => { if (done() || watch.ElapsedMilliseconds > 8000) frame.Continue = false; };
-        timer.Start(); Dispatcher.PushFrame(frame); timer.Stop(); Assert(done(), "Operation timed out");
+        timer.Start(); Dispatcher.PushFrame(frame); timer.Stop(); Assert(done(), operation + " timed out");
     }
     static void Layout(Window window)
     {
@@ -66,6 +72,191 @@ internal static class InteractionHarness
         var e = new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(window), 0, key) { RoutedEvent = Keyboard.PreviewKeyDownEvent };
         var target = Keyboard.FocusedElement as UIElement; (target ?? window).RaiseEvent(e); return e;
     }
+
+    static void MovePointer(Point screen)
+    {
+        Assert(NativeMethods.SetCursorPos((int)Math.Round(screen.X), (int)Math.Round(screen.Y)), "Could not move test pointer");
+    }
+
+    static Point ScreenCenter(FrameworkElement element)
+    {
+        return element.PointToScreen(new Point(element.ActualWidth / 2, element.ActualHeight / 2));
+    }
+
+    static Border ButtonFrame(Button button)
+    {
+        return (Border)button.Template.FindName("ButtonFrame", button);
+    }
+
+    static void CheckFramePixels(Button button, string path)
+    {
+        var frame = ButtonFrame(button);
+        var outline = ((SolidColorBrush)frame.BorderBrush).Color;
+        var fill = ((SolidColorBrush)frame.Background).Color;
+        var start = button.PointToScreen(new Point(0, 0));
+        var end = button.PointToScreen(new Point(button.ActualWidth, button.ActualHeight));
+        var width = (int)Math.Round(end.X - start.X);
+        var height = (int)Math.Round(end.Y - start.Y);
+        var tolerance = (Math.Abs(outline.R - fill.R) + Math.Abs(outline.G - fill.G) + Math.Abs(outline.B - fill.B)) * 0.65;
+        using (var capture = new Drawing.Bitmap(width, height))
+        {
+            using (var graphics = Drawing.Graphics.FromImage(capture))
+                graphics.CopyFromScreen((int)Math.Round(start.X), (int)Math.Round(start.Y), 0, 0, capture.Size);
+            capture.Save(path, Drawing.Imaging.ImageFormat.Png);
+            Func<int, int, bool> matches = (x, y) =>
+            {
+                var pixel = capture.GetPixel(x, y);
+                return Math.Abs(pixel.R - outline.R) + Math.Abs(pixel.G - outline.G) + Math.Abs(pixel.B - outline.B) <= tolerance;
+            };
+            foreach (var sample in new[] { 0.33, 0.50, 0.67 })
+            {
+                var x = (int)(width * sample);
+                var y = (int)(height * sample);
+                Assert(Enumerable.Range(0, 6).Any(i => matches(i, y)) && Enumerable.Range(0, 6).Any(i => matches(width - 1 - i, y)) &&
+                    Enumerable.Range(0, 6).Any(i => matches(x, i)) && Enumerable.Range(0, 6).Any(i => matches(x, height - 1 - i)),
+                    "Button outline had a missing edge in " + path);
+            }
+        }
+    }
+
+    static void CheckButtonPointer(Button button, Point outside, bool light, string captureBase)
+    {
+        var name = button.ToolTip ?? button.Content;
+        var center = ScreenCenter(button);
+        MovePointer(center);
+        try { Pump(() => button.IsMouseOver, "Hover on " + name + " at " + center); }
+        catch
+        {
+            var window = Window.GetWindow(button);
+            NativeMethods.Win32Point pointer;
+            NativeMethods.GetCursorPos(out pointer);
+            Console.WriteLine("POINTER_DIAG active=" + window.IsActive + "; visual hit=" + window.InputHitTest(window.PointFromScreen(center)) +
+                "; direct hit=" + Mouse.DirectlyOver + "; capture=" + Mouse.Captured + "; size=" + button.RenderSize + "; pointer=" + pointer.X + "," + pointer.Y);
+            throw;
+        }
+        var frame = ButtonFrame(button);
+        var theme = new ViewerUiTheme(light);
+        var primary = Equals(button.Tag, "PrimarySettingsButton");
+        Assert(frame != null && frame.Background.ToString() == theme.ThemeBrush(primary ? "AccentHover" : "Hover").ToString(), "Missing hover fill for " + button.ToolTip +
+            ": actual=" + (frame == null ? "missing frame" : frame.Background.ToString()) + "; pressed=" + button.IsPressed + "; selected=" + Selector.GetIsSelected(button));
+        var bounds = frame.RenderSize;
+        if (captureBase != null) CheckFramePixels(button, captureBase + "-hover.png");
+        SendMouseButton(0x0002, 0, 0, 0, UIntPtr.Zero);
+        try
+        {
+            Pump(() => button.IsPressed, "Press on " + name);
+            Assert(frame.Background.ToString() == theme.ThemeBrush(primary ? "AccentPressed" : "Pressed").ToString() && frame.RenderSize == bounds,
+                "Pressed state was missing or moved the outline for " + button.ToolTip);
+            if (captureBase != null) CheckFramePixels(button, captureBase + "-pressed.png");
+            MovePointer(outside);
+            button.ReleaseMouseCapture();
+            Pump(() => !button.IsPressed, "Cancel press on " + name);
+        }
+        finally { SendMouseButton(0x0004, 0, 0, 0, UIntPtr.Zero); }
+        Pump(() => !button.IsMouseCaptured && Mouse.LeftButton == MouseButtonState.Released, "Release from " + name);
+    }
+
+    static void CheckViewerButtonStates(MainWindow window, string root)
+    {
+        NativeMethods.Win32Point originalPointer;
+        NativeMethods.GetCursorPos(out originalPointer);
+        var toolbar = (Border)Get(window, "toolbarBorder");
+        var sidebar = (Border)Get(window, "sidebar");
+        var export = (Button)Get(window, "exportMenuButton");
+        var viewer = (ScrollViewer)Get(window, "viewer");
+        var count = 0;
+        var topmost = window.Topmost;
+        try
+        {
+            window.Topmost = true;
+            window.Width = 1180;
+            window.Activate();
+            foreach (var theme in new[] { "Light", "Dark" })
+            {
+                Set(window, "appTheme", theme);
+                Call(window, "ApplyThemeToUi");
+                Layout(window);
+                var outside = ScreenCenter(viewer);
+                foreach (var button in Children(toolbar).Concat(Children(sidebar)).OfType<Button>().Where(b => b.IsVisible && b.IsEnabled))
+                {
+                    CheckButtonPointer(button, outside, theme == "Light", button == export ? Path.Combine(root, "export-" + theme) : null);
+                    count++;
+                }
+                MovePointer(ScreenCenter(export));
+                Pump(() => export.IsMouseOver);
+                SendMouseButton(0x0002, 0, 0, 0, UIntPtr.Zero);
+                SendMouseButton(0x0004, 0, 0, 0, UIntPtr.Zero);
+                Pump(() => Selector.GetIsSelected(export));
+                var menu = PresentationSource.CurrentSources.OfType<System.Windows.Interop.HwndSource>()
+                    .Where(source => source.RootVisual != null).SelectMany(source => Children(source.RootVisual))
+                    .OfType<ContextMenu>().FirstOrDefault(candidate => candidate.IsOpen && candidate.PlacementTarget == export);
+                Assert(menu != null, "Click did not open the export menu");
+                try
+                {
+                    var item = menu.Items.OfType<MenuItem>().First(i => i.IsEnabled);
+                    MovePointer(ScreenCenter(item));
+                    Pump(() => item.IsHighlighted);
+                    var frame = (Border)item.Template.FindName("Chrome", item);
+                    var colors = new ViewerUiTheme(theme == "Light");
+                    Assert(frame.Background.ToString() == colors.ThemeBrush("MenuHover").ToString(), "Menu item hover missing");
+                    SendMouseButton(0x0002, 0, 0, 0, UIntPtr.Zero);
+                    try
+                    {
+                        Pump(() => item.IsPressed);
+                        Assert(frame.Background.ToString() == colors.ThemeBrush("Pressed").ToString(), "Menu item pressed state missing");
+                        menu.IsOpen = false;
+                    }
+                    finally { SendMouseButton(0x0004, 0, 0, 0, UIntPtr.Zero); }
+                }
+                finally { menu.IsOpen = false; }
+                Pump(() => !Selector.GetIsSelected(export));
+            }
+        }
+        finally
+        {
+            window.Topmost = topmost;
+            MovePointer(new Point(originalPointer.X, originalPointer.Y));
+        }
+        Console.WriteLine("BUTTON_POINTER_STATES=PASS; toolbar/sidebar checks=" + count + "; complete outlines; real hover/press; menu open/close; DPI=" + VisualTreeHelper.GetDpi(window).PixelsPerInchX);
+    }
+
+    static int CheckAuxiliaryButtons(FrameworkElement panel, bool light)
+    {
+        // Exercise the auxiliary templates without taking over the desktop pointer.
+        const BindingFlags properties = BindingFlags.Static | BindingFlags.NonPublic;
+        var hover = (DependencyPropertyKey)typeof(UIElement).GetField("IsMouseOverPropertyKey", properties).GetValue(null);
+        var press = (DependencyPropertyKey)typeof(ButtonBase).GetField("IsPressedPropertyKey", properties).GetValue(null);
+        var theme = new ViewerUiTheme(light);
+        var buttons = Children(panel).OfType<Button>().Where(button => button.IsVisible).ToArray();
+        Assert(buttons.Length > 0, "No visible auxiliary actions to check");
+        foreach (var button in buttons)
+        {
+            button.ApplyTemplate();
+            var frame = ButtonFrame(button);
+            var primary = Equals(button.Tag, "PrimarySettingsButton");
+            object previousHover = button.GetValue(UIElement.IsMouseOverProperty);
+            object previousPress = button.GetValue(ButtonBase.IsPressedProperty);
+            try
+            {
+                button.SetValue(hover, false);
+                button.SetValue(press, false);
+                var normal = frame.Background;
+                button.SetValue(hover, true);
+                var hovered = button.IsEnabled ? theme.ThemeBrush(primary ? "AccentHover" : "Hover") : normal;
+                Assert(frame.Background.ToString() == hovered.ToString(), "Incorrect auxiliary hover for " + button.Content);
+                button.SetValue(press, true);
+                var pressed = button.IsEnabled ? theme.ThemeBrush(primary ? "AccentPressed" : "Pressed") : normal;
+                Assert(frame.Background.ToString() == pressed.ToString(), "Incorrect auxiliary press for " + button.Content);
+            }
+            finally
+            {
+                button.SetValue(press, previousPress);
+                button.SetValue(hover, previousHover);
+            }
+        }
+        return buttons.Length;
+    }
+
     [STAThread]
     static int Main(string[] args)
     {
@@ -74,9 +265,10 @@ internal static class InteractionHarness
             new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
             SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
             var root = args[0]; var fixture = Fixture();
+            var pointerStates = args.Length > 1 && bool.Parse(args[1]);
             var paths = new[] { Path.Combine(root, "01-transparent-landscape.png"), Path.Combine(root, "02-very-long-name-for-ellipsis-and-keyboard-navigation.png") };
             foreach (var path in paths) { var png = new PngBitmapEncoder(); png.Frames.Add(BitmapFrame.Create(fixture)); using (var f = File.Create(path)) png.Save(f); }
-            var window = new MainWindow(new string[0]);
+            var window = new MainWindow(new string[0]) { WindowStartupLocation = WindowStartupLocation.Manual, Left = 80, Top = 90 };
             try
             {
                 window.Show(); Layout(window);
@@ -91,6 +283,7 @@ internal static class InteractionHarness
                     Assert(!more.Items.OfType<MenuItem>().Single(m => System.Windows.Automation.AutomationProperties.GetAutomationId(m) == "ImageOnly").IsEnabled, "Image-only menu lost command state after stripping shortcut");
                 }
                 Console.WriteLine("MENU_STATES=PASS; all three languages; empty edit/export/image-only commands disabled");
+                CheckAuxiliaryButtons((FrameworkElement)Get(window, "emptyState"), (bool)Call(window, "IsLightTheme"));
                 var files = (List<string>)Get(window, "files"); files.AddRange(paths); Call(window, "ShowImage", 0); Pump(() => !(bool)Get(window, "imageLoading"));
                 foreach (var language in new[] { "zh-CN", "en-US", "zh-TW" }) foreach (var theme in new[] { "Dark", "Light" }) foreach (var width in new[] { 780, 980, 1180 })
                 {
@@ -138,11 +331,29 @@ internal static class InteractionHarness
                 Assert(Preview(window, Key.F11).Handled && (bool)Get(window, "fullscreen"), "Focused toolbar button blocked F11");
                 Preview(window, Key.F11); Assert(!(bool)Get(window, "fullscreen"), "F11 did not exit fullscreen");
                 Layout(window); play.Focus(); Layout(window);
-                var frame = (Border)play.Template.FindName("ToolbarFrame", play); Assert(frame.BorderThickness.Left == 1 && frame.BorderBrush.ToString().EndsWith(ViewerUiTheme.Hex(true, "Focus").Substring(1), StringComparison.OrdinalIgnoreCase), "Keyboard focus ring missing");
+                var frame = ButtonFrame(play); Assert(frame.BorderThickness.Left == 1 && frame.BorderBrush.ToString().EndsWith(ViewerUiTheme.Hex(true, "Focus").Substring(1), StringComparison.OrdinalIgnoreCase), "Keyboard focus ring missing");
                 Keyboard.Focus((ScrollViewer)Get(window, "viewer")); Layout(window); var canvasSpace = Preview(window, Key.Space); Assert(canvasSpace.Handled && !(bool)Get(window, "slideshow"), "Canvas Space changed slideshow default; focus=" + Keyboard.FocusedElement + "; handled=" + canvasSpace.Handled + "; playing=" + Get(window, "slideshow"));
                 var export = (ContextMenu)Call(window, "BuildToolbarMenu", "Export");
                 Assert(export.Items.OfType<MenuItem>().Any(m => m.InputGestureText == "Ctrl+Shift+S" && m.IsEnabled), "Save As was lost during toolbar grouping");
                 Console.WriteLine("FOCUS=PASS; editable text; list selection; focused button Enter/Space; F11 from toolbar; visible focus ring; canvas Space; export discoverability");
+                if (pointerStates) CheckViewerButtonStates(window, root);
+                var comparison = new ComparisonWindow(paths[0], paths[1], paths, true, "zh-CN") { Owner = window };
+                try
+                {
+                    comparison.Show();
+                    Layout(comparison);
+                    Console.WriteLine("COMPARISON_BUTTONS=PASS; checked=" + CheckAuxiliaryButtons((FrameworkElement)comparison.Content, true));
+                }
+                finally { comparison.Close(); }
+                var pinned = new PinnedImageWindow(fixture) { Owner = window, Left = window.Left + 90, Top = window.Top + 90 };
+                try
+                {
+                    pinned.Show();
+                    Call(pinned, "ToggleToolbar");
+                    Layout(pinned);
+                    Console.WriteLine("PINNED_BUTTONS=PASS; checked=" + CheckAuxiliaryButtons((FrameworkElement)Get(pinned, "toolbar"), false));
+                }
+                finally { pinned.Close(); }
                 var updates = (UpdateService)Get(window, "updates");
                 foreach (var theme in new[] { "Dark", "Light" }) foreach (var language in new[] { "zh-CN", "en-US", "zh-TW" })
                 {
@@ -157,8 +368,31 @@ internal static class InteractionHarness
                     try
                     {
                         updateDialog.Width = 510; Layout(updateDialog);
+                        var frequency = Children((FrameworkElement)updateDialog.Content).OfType<ComboBox>().Single();
+                        Assert(frequency.Items.Count == 2 && !Children((FrameworkElement)updateDialog.Content).OfType<CheckBox>().Any(), "Update UI must only offer weekly/monthly with no off switch");
+                        frequency.SelectedIndex = 1; Layout(updateDialog);
+                        Assert(updates.CheckFrequency == UpdateCheckFrequency.Monthly, "Monthly selection did not apply");
+                        var persistedUpdates = new UpdateService(RongViewDiagnostics.AppDataFolder, AppDomain.CurrentDomain.BaseDirectory, "1.2.7");
+                        Assert(persistedUpdates.CheckFrequency == UpdateCheckFrequency.Monthly, "Monthly selection did not persist");
+                        frequency.SelectedIndex = 0; Layout(updateDialog);
+                        Assert(updates.CheckFrequency == UpdateCheckFrequency.Weekly, "Weekly selection did not apply");
+                        Assert((bool)Call(window, "ShouldApplyManualUpdate", updateDialog, CancellationToken.None), "Manual verified update should continue to install");
+                        Assert(!(bool)Call(window, "ShouldApplyManualUpdate", null, CancellationToken.None), "Background checks must not trigger restart");
+                        Assert(!(bool)Call(window, "ShouldApplyManualUpdate", updateDialog, new CancellationToken(true)), "Canceled manual update must not restart");
+                        updates.Error = "offline cached fallback";
+                        Assert(!(bool)Call(window, "ShouldApplyManualUpdate", updateDialog, CancellationToken.None), "Failed check must not silently install cached release");
+                        updates.Error = "";
+                        Assert(!(bool)Call(window, "HasPendingUpdateWork"), "Unexpected pending work in isolated update test");
+                        foreach (var field in new[] { "imageSaveInProgress", "screenshotOverlayOpen", "mirrorHorizontal" })
+                        { Set(window, field, true); Assert((bool)Call(window, "HasPendingUpdateWork"), "Unfinished work must block update: " + field); Set(window, field, false); }
+                        var rotation = (RotateTransform)Get(window, "rotate"); rotation.Angle = 90;
+                        Assert((bool)Call(window, "HasPendingUpdateWork"), "Unsaved rotation must block update"); rotation.Angle = 0;
+                        var auxiliary = new Window { Width = 200, Height = 100 }; auxiliary.Show();
+                        try { Assert((bool)Call(window, "HasPendingUpdateWork"), "Auxiliary windows must block update"); } finally { auxiliary.Close(); }
                         foreach (var button in Children((FrameworkElement)updateDialog.Content).OfType<Button>().Where(b => b.IsVisible))
                             Assert(button.TransformToAncestor(updateDialog).TransformBounds(new Rect(button.RenderSize)).Right <= updateDialog.ActualWidth, "Update action clipped");
+                        if (language == "zh-CN")
+                            CheckAuxiliaryButtons((FrameworkElement)updateDialog.Content, theme == "Light");
                         Render(updateDialog, Path.Combine(root, "updates-" + language + "-" + theme + ".png"));
                         foreach (var state in new[] { UpdateStatus.Checking, UpdateStatus.Downloading, UpdateStatus.Failed, UpdateStatus.Unavailable, UpdateStatus.Current })
                         {
@@ -167,8 +401,10 @@ internal static class InteractionHarness
                         }
                     }
                     finally { updateDialog.Close(); }
+                    updates.Status = UpdateStatus.Ready;
+                    Assert(!(bool)Call(window, "ShouldApplyManualUpdate", updateDialog, CancellationToken.None), "Closing update dialog must withdraw automatic restart");
                 }
-                Console.WriteLine("UPDATE_UI=PASS; six theme/language combinations; minimum width; notice and lifecycle states");
+                Console.WriteLine("UPDATE_UI=PASS; six theme/language combinations; weekly/monthly persistence; no off switch; manual restart/cancel/close/failure gates; unsaved work safeguards; minimum width");
             }
             finally { Set(window, "allowExit", true); window.Close(); }
             foreach (var theme in new[] { false, true }) foreach (var language in new[] { "zh-CN", "en-US", "zh-TW" })
@@ -194,6 +430,7 @@ internal static class InteractionHarness
                         }
                         Render(result, Path.Combine(root, "translation-" + language + "-" + (theme ? "Light" : "Dark") + "-" + width + ".png"));
                     }
+                    if (language == "zh-CN") CheckAuxiliaryButtons((FrameworkElement)result.Content, theme);
                 }
                 finally { result.Close(); }
             }

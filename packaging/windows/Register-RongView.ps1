@@ -22,7 +22,7 @@ $extensions = @(
     ".heifs", ".ico", ".iiq", ".j2c", ".j2k", ".jfif", ".jif", ".jng", ".jp2", ".jpe", ".jpeg", ".jpf",
     ".jpg", ".jpm", ".jpx", ".jxr", ".k25", ".kdc", ".mdc", ".mef", ".mos", ".mrw", ".nef", ".nrw",
     ".orf", ".pef", ".png", ".psb", ".psd", ".ptx", ".pxn", ".r3d", ".raf", ".raw", ".rw2", ".rwl", ".rwz", ".sr2",
-    ".srf", ".srw", ".tif", ".tiff", ".webp", ".wdp", ".x3f"
+    ".srf", ".srw", ".svg", ".tif", ".tiff", ".webp", ".wdp", ".x3f"
 )
 $classesRoot = "HKCU:\Software\Classes"
 $appRoot = "HKCU:\Software\RongView"
@@ -62,7 +62,7 @@ foreach ($ext in $extensions) {
     New-ItemProperty -Path "$fileExtRoot\OpenWithProgids" -Name $progId -Value ([byte[]]@()) -PropertyType Binary -Force | Out-Null
 
     $existingUserChoice = Test-Path -LiteralPath "HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\$ext\UserChoice"
-    if (-not $existingUserChoice) {
+    if (-not $existingUserChoice -and $ext -ne '.svg') {
         Set-DefaultValue "$classesRoot\$ext" $progId
     }
 

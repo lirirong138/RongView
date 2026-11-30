@@ -24,6 +24,7 @@ $output = Join-Path $root $(if ($Preview) { 'artifacts\preview' } else { 'dist' 
 if (-not $UseExistingBuild) { & (Join-Path $root "build.ps1") -Preview:$Preview -ProtectedRelease }
 $build = Get-Content -LiteralPath (Join-Path $output 'build-info.json') -Raw | ConvertFrom-Json
 if (-not $build.integrityRequired) { throw 'Build a protected release with build.ps1 -ProtectedRelease before packaging.' }
+if ($build.obfuscation.tool -ne 'Obfuscar' -or $build.obfuscation.policy -ne 'private-symbols-and-strings-v1') { throw 'Release requires the verified obfuscation stage.' }
 if ($Version -ne $build.version -or $Version -ne (Get-Item -LiteralPath (Join-Path $output 'RongView.exe')).VersionInfo.ProductVersion) {
     throw 'Package version must match the compiled assembly and build record.'
 }
@@ -32,9 +33,9 @@ foreach ($inputFile in $build.inputs) {
     if (-not $inputPath.StartsWith($root.TrimEnd('\')+'\', [StringComparison]::OrdinalIgnoreCase)) { throw 'Build input escapes workspace.' }
     if ((Get-FileHash -LiteralPath $inputPath -Algorithm SHA256).Hash -ne $inputFile.sha256) { throw "Source changed since build: $($inputFile.path)" }
 }
-$currentInputs = @(@('src\RongView','src\Updater','assets','packaging\windows','licenses') | ForEach-Object {
-    Get-ChildItem -LiteralPath (Join-Path $root $_) -Recurse -File | Where-Object { $_.FullName -notmatch '[\\/](bin|obj)[\\/]' }
-} | ForEach-Object { $_.FullName.Substring($root.Length + 1).Replace('\','/') }) + @('scripts/build.ps1','scripts/New-PackageIntegrity.ps1','docs/AUTO-UPDATE.md')
+$currentInputs = @(@('src\RongView','src\Updater','src\SvgRenderer','assets','packaging\windows','licenses') | ForEach-Object {
+    Get-ChildItem -LiteralPath (Join-Path $root $_) -Recurse -File | Where-Object { $_.FullName -notmatch '[\\/](bin|obj|target)[\\/]' }
+} | ForEach-Object { $_.FullName.Substring($root.Length + 1).Replace('\','/') }) + @('scripts/build.ps1','scripts/build-svg-renderer.ps1','scripts/New-PackageIntegrity.ps1','scripts/Invoke-Obfuscation.ps1','packaging/obfuscation.xml','docs/AUTO-UPDATE.md')
 if (Compare-Object @($build.inputs | ForEach-Object path | Sort-Object) @($currentInputs | Sort-Object)) { throw 'Build input file set changed. Rebuild before packaging.' }
 & (Join-Path $root "tests\Test-Stage2.ps1")
 & (Join-Path $root "tests\Test-Release.ps1") -PackageRoot $output
@@ -79,12 +80,14 @@ $hashLines = Get-ChildItem -LiteralPath $packagePath -Recurse -File | Sort-Objec
 Set-Content -LiteralPath (Join-Path $packagePath "SHA256SUMS.txt") -Value $hashLines -Encoding UTF8
 
 & (Join-Path $root "tests\Test-Release.ps1") -PackageRoot $packagePath
+& (Join-Path $root 'tests\Test-PackageIntegrity.ps1') -PackageRoot $packagePath
+& (Join-Path $root 'tests\Test-ProtectedPackage.ps1') -PackageRoot $packagePath
 Compress-Archive -LiteralPath $packagePath -DestinationPath $zipPath -CompressionLevel Optimal
 $verifiedRoot = Join-Path $root ('artifacts\release-verification\' + $build.buildId)
 if (Test-Path -LiteralPath $verifiedRoot) { throw "Verification directory already exists: $verifiedRoot" }
 Expand-Archive -LiteralPath $zipPath -DestinationPath $verifiedRoot
 $expandedPackage = Join-Path $verifiedRoot $packageName
-& (Join-Path $root "tests\Test-Release.ps1") -PackageRoot $expandedPackage
+& (Join-Path $root "tests\Test-Release.ps1") -PackageRoot $expandedPackage -RuntimeSmoke
 if ((Get-FileHash -LiteralPath (Join-Path $expandedPackage 'RongView.exe') -Algorithm SHA256).Hash -ne $build.executableSha256) {
     throw 'Archive executable does not match the tested build.'
 }

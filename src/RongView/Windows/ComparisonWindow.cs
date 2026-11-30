@@ -94,7 +94,7 @@ namespace RongView
         }
         private void ChooseImage(ComparisonPane pane)
         {
-            var picker = new Forms.OpenFileDialog { Title = L("选择对比图片", "Choose comparison image", "選擇比較圖片"), Filter = "Images|*.jpg;*.jpeg;*.png;*.gif;*.bmp;*.webp;*.tif;*.tiff;*.psd;*.psb;*.heic;*.avif|All files|*.*" };
+            var picker = new Forms.OpenFileDialog { Title = L("选择对比图片", "Choose comparison image", "選擇比較圖片"), Filter = "Images|*.jpg;*.jpeg;*.png;*.svg;*.gif;*.bmp;*.webp;*.tif;*.tiff;*.psd;*.psb;*.heic;*.avif|All files|*.*" };
             if (!string.IsNullOrEmpty(pane.ImagePath)) picker.InitialDirectory = Path.GetDirectoryName(pane.ImagePath);
             if (picker.ShowDialog() == Forms.DialogResult.OK) { pane.Load(picker.FileName); if (synchronized) (pane == leftPane ? rightPane : leftPane).Fit(); }
         }
@@ -132,6 +132,7 @@ namespace RongView
         private bool closed, fit = true, dragging, fullResolution;
         private Point lastMouse;
         private BitmapSource bitmap;
+        private int displayWidth, displayHeight;
         internal string ImagePath { get; private set; }
         internal double Zoom { get; private set; }
         internal double CenterX { get; private set; }
@@ -188,9 +189,13 @@ namespace RongView
             if (PathChanged != null) PathChanged();
             try
             {
-                var decoded = await ImageProcessingService.DecodeResultAsync(path, 4096, token);
+                var svg = string.Equals(Path.GetExtension(path), SvgImageDecoder.Extension, StringComparison.OrdinalIgnoreCase);
+                var previewSize = svg ? Math.Min(4096, Math.Max(1200, (int)Math.Max(viewport.ActualWidth, viewport.ActualHeight))) : 4096;
+                var decoded = await ImageProcessingService.DecodeResultAsync(path, previewSize, token, upscaleSvg: svg);
                 if (closed || token.IsCancellationRequested || version != generation) return;
                 bitmap = decoded.Bitmap; fullResolution = decoded.IsFullResolution;
+                displayWidth = svg ? Math.Min(decoded.OriginalWidth, bitmap.PixelWidth) : bitmap.PixelWidth;
+                displayHeight = svg ? Math.Min(decoded.OriginalHeight, bitmap.PixelHeight) : bitmap.PixelHeight;
                 image.Source = bitmap; checker.Visibility = Visibility.Visible; message.Visibility = Visibility.Collapsed; Fit();
             }
             catch (OperationCanceledException) { }
@@ -207,7 +212,7 @@ namespace RongView
         internal void Fit()
         {
             fit = true; CenterX = CenterY = 0.5;
-            if (bitmap != null) Zoom = Math.Max(0.001, Math.Min(Math.Max(1, viewport.ActualWidth - 24) / bitmap.PixelWidth, Math.Max(1, viewport.ActualHeight - 24) / bitmap.PixelHeight));
+            if (bitmap != null) Zoom = Math.Max(0.001, Math.Min(Math.Max(1, viewport.ActualWidth - 24) / displayWidth, Math.Max(1, viewport.ActualHeight - 24) / displayHeight));
             RenderView();
         }
         internal void ActualSize() { fit = false; Zoom = 1; CenterX = CenterY = 0.5; RenderView(); }
@@ -215,17 +220,17 @@ namespace RongView
         {
             if (bitmap == null || Zoom <= 0) return;
             var old = Zoom;
-            var x = CenterX + (point.X - viewport.ActualWidth / 2) / (bitmap.PixelWidth * Zoom);
-            var y = CenterY + (point.Y - viewport.ActualHeight / 2) / (bitmap.PixelHeight * Zoom);
+            var x = CenterX + (point.X - viewport.ActualWidth / 2) / (displayWidth * Zoom);
+            var y = CenterY + (point.Y - viewport.ActualHeight / 2) / (displayHeight * Zoom);
             Zoom = Math.Max(0.001, Math.Min(32, Zoom * factor)); fit = false;
-            CenterX = x - (point.X - viewport.ActualWidth / 2) / (bitmap.PixelWidth * Zoom);
-            CenterY = y - (point.Y - viewport.ActualHeight / 2) / (bitmap.PixelHeight * Zoom);
+            CenterX = x - (point.X - viewport.ActualWidth / 2) / (displayWidth * Zoom);
+            CenterY = y - (point.Y - viewport.ActualHeight / 2) / (displayHeight * Zoom);
             RenderView(); RaiseView(Zoom / old);
         }
         internal void Pan(double x, double y)
         {
             if (bitmap == null || Zoom <= 0) return;
-            fit = false; CenterX -= x / (bitmap.PixelWidth * Zoom); CenterY -= y / (bitmap.PixelHeight * Zoom); RenderView(); RaiseView(1);
+            fit = false; CenterX -= x / (displayWidth * Zoom); CenterY -= y / (displayHeight * Zoom); RenderView(); RaiseView(1);
         }
         internal void ApplyLinked(double factor, double centerX, double centerY)
         {
@@ -236,10 +241,10 @@ namespace RongView
         private void RenderView()
         {
             if (bitmap == null) return;
-            image.Width = checker.Width = bitmap.PixelWidth * Zoom; image.Height = checker.Height = bitmap.PixelHeight * Zoom;
+            image.Width = checker.Width = displayWidth * Zoom; image.Height = checker.Height = displayHeight * Zoom;
             var left = viewport.ActualWidth / 2 - CenterX * image.Width; var top = viewport.ActualHeight / 2 - CenterY * image.Height;
             Canvas.SetLeft(image, left); Canvas.SetLeft(checker, left); Canvas.SetTop(image, top); Canvas.SetTop(checker, top);
-            details.Text = bitmap.PixelWidth + " × " + bitmap.PixelHeight + "  ·  " + Math.Round(Zoom * 100) + "%" +
+            details.Text = displayWidth + " × " + displayHeight + "  ·  " + Math.Round(Zoom * 100) + "%" +
                 (fullResolution ? "" : L("  ·  缩小预览", "  ·  Reduced preview", "  ·  縮小預覽"));
         }
         public void Dispose() { closed = true; version++; if (request != null) request.Cancel(); image.Source = null; bitmap = null; }

@@ -147,7 +147,12 @@ namespace RongView
         {
             var menu = BuildToolbarMenu(group);
             menu.PlacementTarget = button; menu.Placement = PlacementMode.Bottom;
-            menu.Closed += (s, e) => { if (IsActive && !windowClosed && Keyboard.FocusedElement == null) button.Focus(); };
+            menu.Opened += (s, e) => Selector.SetIsSelected(button, true);
+            menu.Closed += (s, e) =>
+            {
+                Selector.SetIsSelected(button, false);
+                if (IsActive && !windowClosed && Keyboard.FocusedElement == null) button.Focus();
+            };
             menu.IsOpen = true;
         }
 

@@ -59,7 +59,7 @@ namespace RongView
                     Entry cached;
                     if (entries.TryGetValue(path, out cached) && cached.Key == key) { cached.Used = ++clock; return cached.Bitmap; }
                 }
-                var bitmap = await ImageProcessingService.DecodeAsync(path, 192, token).ConfigureAwait(false);
+                var bitmap = await ImageProcessingService.DecodeAsync(path, 192, token, upscaleSvg: true).ConfigureAwait(false);
                 token.ThrowIfCancellationRequested();
                 var after = await Task.Run(() => FileKey(path), token).ConfigureAwait(false);
                 if (key != after || generation != Interlocked.Read(ref epoch)) return null;

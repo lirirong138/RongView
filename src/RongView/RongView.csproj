@@ -101,6 +101,11 @@
     </None>
   </ItemGroup>
   <Import Project="$(MSBuildToolsPath)\Microsoft.CSharp.targets" />
+  <Target Name="BuildSvgRenderer" AfterTargets="Build">
+    <Exec Command="powershell -NoProfile -ExecutionPolicy Bypass -File &quot;$(MSBuildProjectDirectory)\..\..\scripts\build-svg-renderer.ps1&quot;" />
+    <Copy SourceFiles="$(MSBuildProjectDirectory)\..\..\artifacts\svg-renderer\x86_64-pc-windows-gnu\release\rongview-svg-renderer.exe"
+          DestinationFiles="$(OutDir)svg-renderer\RongView.SvgRenderer.exe" SkipUnchangedFiles="true" />
+  </Target>
   <Target Name="BuildUpdateHelper" AfterTargets="Build">
     <MSBuild Projects="..\Updater\RongView.Updater.csproj" Targets="Build" Properties="Configuration=$(Configuration);Platform=AnyCPU" />
     <Copy SourceFiles="..\Updater\bin\$(Configuration)\RongView.Updater.exe" DestinationFolder="$(OutDir)" />

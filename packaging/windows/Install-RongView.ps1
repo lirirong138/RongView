@@ -37,7 +37,7 @@ try {
     New-Item -ItemType Directory -Path $stage | Out-Null
     if (Test-Path -LiteralPath $target) { Get-ChildItem -LiteralPath $target -Force | Copy-Item -Destination $stage -Recurse -Force }
     $owned = @()
-    foreach ($name in @('RongView.exe','RongView.Updater.exe','integrity.xml','使用说明.txt','build-info.json','SHA256SUMS.txt','app-icon.ico','LICENSE','README.md','CHANGELOG.md','VERSION','release-manifest.json','Register-RongView.ps1','Register-RongView-As-Admin.bat','Unregister-RongView.ps1','Install-RongView.ps1','Install-RongView.cmd','Uninstall-RongView.ps1','Uninstall-RongView.cmd','icons','licenses','format-probes','docs')) {
+    foreach ($name in @('RongView.exe','RongView.Updater.exe','integrity.xml','使用说明.txt','build-info.json','SHA256SUMS.txt','app-icon.ico','LICENSE','README.md','CHANGELOG.md','VERSION','release-manifest.json','Register-RongView.ps1','Register-RongView-As-Admin.bat','Unregister-RongView.ps1','Install-RongView.ps1','Install-RongView.cmd','Uninstall-RongView.ps1','Uninstall-RongView.cmd','icons','licenses','format-probes','svg-renderer','docs')) {
         $item = Join-Path $source $name
         if (-not (Test-Path -LiteralPath $item)) { continue }
         if ((Get-Item -LiteralPath $item).PSIsContainer) {

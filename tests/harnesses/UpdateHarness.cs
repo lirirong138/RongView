@@ -63,6 +63,8 @@ internal static class UpdateHarness
     private static string Extract() { return UpdateInstaller.Extract(zip,NewFolder("stage"),release); }
     private static void ProtocolTests()
     {
+        Assert(UpdateProtocol.IsAppFile("svg-renderer/RongView.SvgRenderer.exe"), "official SVG renderer allowed");
+        Assert(!UpdateProtocol.IsAppFile("svg-renderer/Other.exe") && !UpdateProtocol.IsAppFile("svg-renderer/RongView.SvgRenderer.exe.config"), "SVG helper allowlist remains exact");
         Assert(UpdateProtocol.Verify(manifest,UpdateTrust.PublicKey).Version=="1.2.0","signed feed accepted");
         var corrupt=(byte[])manifest.Clone(); var text=Encoding.UTF8.GetString(corrupt); text=text.Replace("<Signature>","<Signature>A");
         Reject(()=>UpdateProtocol.Verify(Encoding.UTF8.GetBytes(text),UpdateTrust.PublicKey),"invalid signature rejected");
@@ -133,20 +135,39 @@ internal static class UpdateHarness
             var data=url==UpdateProtocol.FeedUrl?manifest:(corrupt?new byte[5]:File.ReadAllBytes(zip)); output.Write(data,0,data.Length); if(progress!=null)progress(data.Length);
         };
         var dataFolder=NewFolder("service"); var service=new UpdateService(dataFolder,root,"1.1.1",transport);
-        Assert(service.IsDue(DateTime.UtcNow),"default daily check enabled");
+        Assert(service.CheckFrequency==UpdateCheckFrequency.Weekly && service.IsDue(DateTime.UtcNow),"default weekly check enabled");
         service.CheckAsync(false,CancellationToken.None).GetAwaiter().GetResult();
         Assert(service.Status==UpdateStatus.Ready && calls==2,"background check downloads and verifies");
-        Assert(!service.IsDue(DateTime.UtcNow) && service.IsDue(DateTime.UtcNow.AddHours(25)),"24-hour throttle");
+        var checkedAt=service.LastCheckUtc;
+        Assert(!service.IsDue(checkedAt.AddDays(7).AddTicks(-1)) && service.IsDue(checkedAt.AddDays(7)),"weekly boundary is exactly seven days");
+        var oldCalls=calls; service.CheckAsync(false,CancellationToken.None).GetAwaiter().GetResult();
+        Assert(calls==oldCalls,"background service cannot bypass cadence");
+        service.CheckAsync(true,CancellationToken.None).GetAwaiter().GetResult();
+        Assert(calls==oldCalls+1 && service.Status==UpdateStatus.Ready,"manual check bypasses cadence and reuses verified download");
         var restart=new UpdateService(dataFolder,root,"1.1.1",transport); restart.RestoreCachedRelease();
         Assert(restart.Status==UpdateStatus.Ready,"verified download resumes after restart without network");
         fail=true; restart.CheckAsync(true,CancellationToken.None).GetAwaiter().GetResult(); fail=false;
         Assert(restart.Status==UpdateStatus.Ready,"feed outage preserves previously verified download");
-        restart.CheckAutomatically=false; restart.DownloadAutomatically=false; restart.SkippedVersion="1.2.0"; restart.SavePreferences();
+        restart.CheckFrequency=UpdateCheckFrequency.Monthly; restart.SavePreferences();
         var restored=new UpdateService(dataFolder,root,"1.1.1",transport);
-        Assert(!restored.CheckAutomatically && !restored.DownloadAutomatically && restored.SkippedVersion=="1.2.0","preferences persist");
-        var skip=new UpdateService(NewFolder("skipped"),root,"1.1.1",transport);skip.SkippedVersion="1.2.0";var oldCalls=calls;
-        skip.CheckAsync(false,CancellationToken.None).GetAwaiter().GetResult(); Assert(skip.Status==UpdateStatus.Available && calls==oldCalls+1,"skip prevents automatic download");
-        skip.CheckAsync(true,CancellationToken.None).GetAwaiter().GetResult(); Assert(skip.Status==UpdateStatus.Ready,"manual check can revisit skipped release");
+        Assert(restored.CheckFrequency==UpdateCheckFrequency.Monthly && restored.LastCheckUtc==restart.LastCheckUtc && restored.LastAttemptUtc==restart.LastAttemptUtc,"frequency and timestamps persist");
+        restored.LastCheckUtc=restored.LastAttemptUtc=new DateTime(2026,1,31,9,0,0,DateTimeKind.Utc);
+        Assert(!restored.IsDue(new DateTime(2026,2,28,8,59,59,DateTimeKind.Utc)) && restored.IsDue(new DateTime(2026,2,28,9,0,0,DateTimeKind.Utc)),"monthly cadence handles short months");
+        restored.LastCheckUtc=restored.LastAttemptUtc=new DateTime(2028,1,31,9,0,0,DateTimeKind.Utc);
+        Assert(!restored.IsDue(new DateTime(2028,2,28,9,0,0,DateTimeKind.Utc)) && restored.IsDue(new DateTime(2028,2,29,9,0,0,DateTimeKind.Utc)),"monthly cadence handles leap years");
+        restored.CheckFrequency=(UpdateCheckFrequency)99;
+        Assert(restored.CheckFrequency==UpdateCheckFrequency.Weekly,"invalid in-memory cadence falls back to weekly");
+        var legacyFolder=NewFolder("legacy-off");
+        Write(legacyFolder,"update-settings.xml","<Updates check='false' download='false' skip='1.2.0' frequency='disabled'/>");
+        var legacy=new UpdateService(legacyFolder,root,"1.1.1",transport); oldCalls=calls;
+        Assert(legacy.CheckFrequency==UpdateCheckFrequency.Weekly && legacy.IsDue(DateTime.UtcNow),"legacy off and invalid cadence cannot disable checks");
+        legacy.CheckAsync(false,CancellationToken.None).GetAwaiter().GetResult();
+        Assert(legacy.Status==UpdateStatus.Ready && calls==oldCalls+2,"legacy skip and download-off cannot suppress updates");
+        Assert(!File.ReadAllText(Path.Combine(legacyFolder,"update-settings.xml")).Contains("false"),"disabled legacy preferences migrate on save");
+        var badPrefs=NewFolder("bad-preferences"); Write(badPrefs,"update-settings.xml","not XML");
+        Assert(new UpdateService(badPrefs,root,"1.1.1",transport).IsDue(DateTime.UtcNow),"corrupt preferences keep checks enabled");
+        restored.LastCheckUtc=restored.LastAttemptUtc=DateTime.UtcNow.AddDays(2);
+        Assert(restored.IsDue(DateTime.UtcNow),"clock rollback cannot suppress checks indefinitely");
         var current=new UpdateService(NewFolder("current"),root,"1.3.0",transport); oldCalls=calls;
         current.CheckAsync(true,CancellationToken.None).GetAwaiter().GetResult(); Assert(current.Status==UpdateStatus.Current && calls==oldCalls+1,"downgrade never downloaded");
         var broken=new UpdateService(NewFolder("broken"),root,"1.1.1",transport);corrupt=true;
@@ -154,6 +175,10 @@ internal static class UpdateHarness
         Assert(broken.Status==UpdateStatus.Failed && !File.Exists(Path.Combine(broken.CacheDirectory,"package.zip")) && !File.Exists(Path.Combine(broken.CacheDirectory,"package.download")),"bad download not staged and partial cleaned");
         corrupt=false; fail=true; current.CheckAsync(true,CancellationToken.None).GetAwaiter().GetResult();
         Assert(current.Status==UpdateStatus.Failed && !current.IsDue(DateTime.UtcNow),"offline failure is quiet and throttled");
+        var offlineFolder=NewFolder("offline"); var offline=new UpdateService(offlineFolder,root,"1.1.1",transport); offline.CheckAsync(false,CancellationToken.None).GetAwaiter().GetResult();
+        Assert(offline.LastCheckUtc==DateTime.MinValue && !offline.IsDue(offline.LastAttemptUtc.AddHours(23)) && offline.IsDue(offline.LastAttemptUtc.AddHours(24)),"offline failure retries after one day without losing weekly schedule");
+        var failedRestart=new UpdateService(offlineFolder,root,"1.1.1",transport);
+        Assert(failedRestart.LastAttemptUtc==offline.LastAttemptUtc && !failedRestart.IsDue(DateTime.UtcNow),"failed-attempt throttle survives restart");
         fail=false; canceled=true; current.CheckAsync(true,CancellationToken.None).GetAwaiter().GetResult();
         Assert(!current.Busy && current.Status==UpdateStatus.Idle,"canceled check releases busy state");
     }

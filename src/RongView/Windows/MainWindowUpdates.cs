@@ -24,7 +24,7 @@ namespace RongView
         private void RefreshUpdateNotice()
         {
             if (moreMenuButton == null) return;
-            var available = updates != null && updates.Release != null && updates.Release.Version != updates.SkippedVersion &&
+            var available = updates != null && updates.Release != null &&
                 (updates.Status == UpdateStatus.Available || updates.Status == UpdateStatus.Ready);
             moreMenuButton.Content = UpdateText("更多", "More", "更多") + (available ? " •" : " ▾");
             moreMenuButton.ToolTip = available ? GetUpdateStatusText() : null;
@@ -69,17 +69,30 @@ namespace RongView
         private async Task RunUpdateCheck(bool manual)
         {
             if (updates.Busy || updateApplying) return;
+            var dialog = manual ? updateWindow : null;
             if (updateCancellation != null) updateCancellation.Dispose();
             updateCancellation = CancellationTokenSource.CreateLinkedTokenSource(appLifetimeCancellation.Token);
-            await updates.CheckAsync(manual, updateCancellation.Token);
+            var cancellation = updateCancellation.Token;
+            await updates.CheckAsync(manual, cancellation);
+            if (ShouldApplyManualUpdate(dialog, cancellation)) await ApplyDownloadedUpdate(dialog);
+        }
+
+        private bool ShouldApplyManualUpdate(Window dialog, CancellationToken cancellation)
+        {
+            return dialog != null && dialog == updateWindow && dialog.IsVisible && !windowClosed &&
+                !cancellation.IsCancellationRequested && !updates.Busy && !updateApplying &&
+                updates.Status == UpdateStatus.Ready && string.IsNullOrEmpty(updates.Error);
         }
 
         private async Task RunUpdateDownload()
         {
             if (updates.Busy || updateApplying) return;
+            var dialog = updateWindow;
             if (updateCancellation != null) updateCancellation.Dispose();
             updateCancellation = CancellationTokenSource.CreateLinkedTokenSource(appLifetimeCancellation.Token);
-            await updates.DownloadAsync(updateCancellation.Token);
+            var cancellation = updateCancellation.Token;
+            await updates.DownloadAsync(cancellation);
+            if (ShouldApplyManualUpdate(dialog, cancellation)) await ApplyDownloadedUpdate(dialog);
         }
 
         private string GetUpdateStatusText()
@@ -94,7 +107,9 @@ namespace RongView
                 case UpdateStatus.Current: return UpdateText("当前已是最新正式版本。", "You have the latest stable version.", "目前已是最新正式版本。");
                 case UpdateStatus.Unavailable: return UpdateText("更新源尚未提供可用版本。你可以继续使用，稍后再检查。", "The update feed is not available yet. You can keep using RongView and check later.", "更新來源尚未提供可用版本。你可以繼續使用，稍後再檢查。");
                 case UpdateStatus.Failed: return UpdateText("更新未完成，当前版本可继续使用。请检查网络或稍后重试。", "Update did not finish. Keep using this version; check your connection or retry later.", "更新未完成，目前版本可繼續使用。請檢查網路或稍後重試。");
-                default: return UpdateText("自动检查每天进行一次，也可以随时手动检查。", "Automatic checks run once a day. You can also check manually.", "自動檢查每天進行一次，也可以隨時手動檢查。");
+                default: return updates.CheckFrequency == UpdateCheckFrequency.Monthly
+                    ? UpdateText("每月自动检查更新，也可以随时手动检查。", "Updates are checked monthly. You can also check manually.", "每月自動檢查更新，也可以隨時手動檢查。")
+                    : UpdateText("每周自动检查更新，也可以随时手动检查。", "Updates are checked weekly. You can also check manually.", "每週自動檢查更新，也可以隨時手動檢查。");
             }
         }
 
@@ -114,27 +129,31 @@ namespace RongView
             var progress = new ProgressBar { Height = 4, Minimum = 0, Maximum = 100, Margin = new Thickness(0, 0, 0, 12) }; root.Children.Add(progress);
             var notes = new TextBox { IsReadOnly = true, TextWrapping = TextWrapping.Wrap, Height = 86, VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
                 Margin = new Thickness(0, 0, 0, 14) }; root.Children.Add(notes);
-            var checkAuto = AddSettingsCheckBox(root, UpdateText("自动检查更新", "Check for updates automatically", "自動檢查更新"), updates.CheckAutomatically);
-            var downloadAuto = AddSettingsCheckBox(root, UpdateText("自动下载更新包", "Download updates automatically", "自動下載更新套件"), updates.DownloadAutomatically);
-            root.Children.Add(new TextBlock { Text = UpdateText("开关立即生效。下载完成后由你选择重启，不会自动中断看图。便携版请解压到可写入的文件夹。", "Preferences apply immediately. Restart when ready; browsing is never interrupted. Extract portable copies into a writable folder.", "開關立即生效。下載完成後由你選擇重新啟動，不會自動中斷看圖。可攜版請解壓縮到可寫入的資料夾。"),
+            var frequencyLabel = UpdateText("自动检查频率", "Automatic check frequency", "自動檢查頻率");
+            root.Children.Add(new TextBlock { Text = frequencyLabel, Margin = new Thickness(0, 0, 0, 6) });
+            var frequency = new ComboBox { MinHeight = 32, Margin = new Thickness(0, 0, 0, 8) };
+            frequency.Items.Add(UpdateText("每周一次（默认）", "Weekly (default)", "每週一次（預設）"));
+            frequency.Items.Add(UpdateText("每月一次", "Monthly", "每月一次"));
+            frequency.SelectedIndex = updates.CheckFrequency == UpdateCheckFrequency.Monthly ? 1 : 0;
+            System.Windows.Automation.AutomationProperties.SetName(frequency, frequencyLabel);
+            root.Children.Add(frequency);
+            root.Children.Add(new TextBlock { Text = UpdateText("自动检查始终开启。后台下载不会打断看图；手动检查发现新版后会下载并重启更新。有未保存修改或辅助窗口时会先提示处理。", "Automatic checks stay enabled. Background downloads do not interrupt browsing. Manual checks download and restart to update; unsaved edits or open tools must be handled first.", "自動檢查始終開啟。背景下載不會打斷看圖；手動檢查發現新版後會下載並重新啟動更新。有未儲存修改或輔助視窗時會先提示處理。"),
                 TextWrapping = TextWrapping.Wrap, Foreground = ThemeBrush("MutedText"), Margin = new Thickness(0, 4, 0, 16) });
-            Action save = () => {
-                var previousCheck = updates.CheckAutomatically; var previousDownload = updates.DownloadAutomatically;
-                try { updates.CheckAutomatically = checkAuto.IsChecked == true; updates.DownloadAutomatically = downloadAuto.IsChecked == true; updates.SavePreferences(); }
-                catch (Exception ex) { updates.CheckAutomatically = previousCheck; updates.DownloadAutomatically = previousDownload;
-                    checkAuto.IsChecked = previousCheck; downloadAuto.IsChecked = previousDownload;
+            bool restoringFrequency = false;
+            frequency.SelectionChanged += (s, e) => {
+                if (restoringFrequency) return;
+                var previous = updates.CheckFrequency;
+                try { updates.CheckFrequency = frequency.SelectedIndex == 1 ? UpdateCheckFrequency.Monthly : UpdateCheckFrequency.Weekly; updates.SavePreferences(); updates.Notify(); }
+                catch (Exception ex) { updates.CheckFrequency = previous; restoringFrequency = true;
+                    frequency.SelectedIndex = previous == UpdateCheckFrequency.Monthly ? 1 : 0; restoringFrequency = false;
                     MessageBox.Show(dialog, ex.Message, dialog.Title); }
             };
-            checkAuto.Click += (s, e) => save(); downloadAuto.Click += (s, e) => save();
             var buttons = new WrapPanel(); root.Children.Add(buttons);
             Func<string, Button> add = label => { var b = CreateSettingsButton(label); b.Margin = new Thickness(0, 0, 8, 8); buttons.Children.Add(b); return b; };
-            var check = add(UpdateText("检查更新", "Check now", "檢查更新")); check.Click += async (s, e) => await RunUpdateCheck(true);
-            var download = add(UpdateText("下载更新", "Download", "下載更新")); download.Click += async (s, e) => await RunUpdateDownload();
+            var check = add(UpdateText("检查并更新", "Check and update", "檢查並更新")); check.Click += async (s, e) => await RunUpdateCheck(true);
+            var download = add(UpdateText("下载并更新", "Download and update", "下載並更新")); download.Click += async (s, e) => await RunUpdateDownload();
             var restart = add(UpdateText("重启更新", "Restart to update", "重新啟動更新")); restart.Tag = "PrimarySettingsButton";
             restart.Click += async (s, e) => await ApplyDownloadedUpdate(dialog);
-            var skip = add(UpdateText("跳过此版本", "Skip version", "略過此版本"));
-            skip.Click += (s, e) => { try { updates.SkippedVersion = updates.Release.Version; updates.SavePreferences(); updates.Notify(); dialog.Close(); }
-                catch (Exception ex) { MessageBox.Show(dialog, ex.Message, dialog.Title); } };
             var cancel = add(UpdateText("取消下载", "Cancel download", "取消下載")); cancel.Click += (s, e) => { if (updateCancellation != null) updateCancellation.Cancel(); };
             var close = add(UpdateText("稍后", "Later", "稍後")); close.Click += (s, e) => dialog.Close();
             refreshUpdateWindow = () => {
@@ -149,10 +168,8 @@ namespace RongView
                 download.IsEnabled = !updates.Busy && !updateApplying;
                 restart.Visibility = updates.Status == UpdateStatus.Ready ? Visibility.Visible : Visibility.Collapsed;
                 restart.IsEnabled = !updates.Busy && !updateApplying;
-                skip.Visibility = updates.Release == null ? Visibility.Collapsed : Visibility.Visible;
-                skip.IsEnabled = !updates.Busy && !updateApplying;
                 cancel.Visibility = updates.Status == UpdateStatus.Downloading ? Visibility.Visible : Visibility.Collapsed;
-                close.IsEnabled = !updateApplying; checkAuto.IsEnabled = downloadAuto.IsEnabled = !updateApplying;
+                close.IsEnabled = !updateApplying; frequency.IsEnabled = !updateApplying;
             };
             dialog.Closing += (s, e) => { if (updateApplying) e.Cancel = true; };
             dialog.Closed += (s, e) => { refreshUpdateWindow = null; updateWindow = null; };
@@ -160,16 +177,21 @@ namespace RongView
             refreshUpdateWindow(); dialog.Show();
         }
 
+        private bool HasPendingUpdateWork()
+        {
+            return imageSaveInProgress || screenshotOverlayOpen || rotate.Angle != 0 || mirrorHorizontal ||
+                Application.Current.Windows.Cast<Window>().Any(w => w != this && w != updateWindow && w.IsVisible);
+        }
+
         private async Task ApplyDownloadedUpdate(Window owner)
         {
             if (updates.Status != UpdateStatus.Ready || updates.Busy || updateApplying) return;
-            if (imageSaveInProgress || screenshotOverlayOpen || rotate.Angle != 0 || mirrorHorizontal ||
-                Application.Current.Windows.Cast<Window>().Any(w => w != this && w != updateWindow && w.IsVisible))
+            if (HasPendingUpdateWork())
             {
                 MessageBox.Show(owner, UpdateText("请先保存或还原图片修改，并关闭贴图、截图、对比及其他辅助窗口，再重启更新。", "Save or reset image edits and close pinned images, captures, comparisons and other windows before restarting.", "請先儲存或還原圖片修改，並關閉貼圖、截圖、對比及其他輔助視窗，再重新啟動更新。"), owner.Title);
                 return;
             }
-            updateApplying = true; IsEnabled = false; refreshUpdateWindow();
+            updateApplying = true; IsEnabled = false; if (refreshUpdateWindow != null) refreshUpdateWindow();
             try
             {
                 var target = AppDomain.CurrentDomain.BaseDirectory.TrimEnd('\\');
@@ -193,8 +215,7 @@ namespace RongView
                         }
                     }
                 });
-                if (imageSaveInProgress || screenshotOverlayOpen ||
-                    Application.Current.Windows.Cast<Window>().Any(w => w != this && w != updateWindow && w.IsVisible))
+                if (HasPendingUpdateWork())
                     throw new IOException("Close any active image operation or auxiliary window before updating.");
                 File.WriteAllText(Path.Combine(cache, "updater.apply"), "approved");
                 updateApplying = false; IsEnabled = true;

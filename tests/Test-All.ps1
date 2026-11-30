@@ -19,6 +19,8 @@ if ($LASTEXITCODE -ne 0) { throw "Stage 2 regression tests failed." }
 
 & (Join-Path $root "tests\Test-SafeDocuments.ps1")
 & (Join-Path $root "tests\Test-ViewerSafety.ps1")
+& (Join-Path $root "tests\Test-SequenceBrowsing.ps1")
+& (Join-Path $root "tests\Test-SequenceView.ps1")
 & (Join-Path $root "tests\Test-Reliability.ps1")
 & (Join-Path $root "tests\Test-Interaction.ps1")
 & (Join-Path $root "tests\Test-Browsing.ps1")
@@ -59,6 +61,9 @@ if ($LASTEXITCODE -ne 0) { throw "Navigation visual rendering tests failed." }
 
 & (Join-Path $root "tests\Test-PrintFeature.ps1") -Preview:$Preview
 if ($LASTEXITCODE -ne 0) { throw "Print feature tests failed." }
+
+& (Join-Path $root "tests\Test-PinnedImageTransforms.ps1") -Preview:$Preview
+if ($LASTEXITCODE -ne 0) { throw "Pinned image transform tests failed." }
 
 $msbuild = "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\MSBuild.exe"
 if (Test-Path -LiteralPath $msbuild) {

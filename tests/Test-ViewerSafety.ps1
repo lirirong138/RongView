@@ -23,6 +23,10 @@ $exe=Join-Path $out 'ViewerSafetyHarness.exe'
 if($LASTEXITCODE -ne 0) { throw 'Audit compilation failed' }
 Copy-Item -LiteralPath (Join-Path $root 'assets\icons') -Destination $out -Recurse -Force
 Copy-Item -LiteralPath (Join-Path $root 'assets\format-probes') -Destination $out -Recurse -Force
+$renderer = & (Join-Path $root 'scripts\build-svg-renderer.ps1')
+$rendererDir = Join-Path $out 'svg-renderer'
+New-Item -ItemType Directory -Path $rendererDir -Force | Out-Null
+Copy-Item -LiteralPath $renderer -Destination (Join-Path $rendererDir 'RongView.SvgRenderer.exe') -Force
 $settings=Join-Path $out 'settings'; New-Item -ItemType Directory -Force $settings | Out-Null
 [IO.File]::WriteAllText((Join-Path $settings 'settings.ini'),"Language=zh-CN`nStartWithWindows=false`nMinimizeToTrayOnClose=false`n")
 Remove-Item -LiteralPath (Join-Path $settings 'browse-state.xml') -Force -ErrorAction SilentlyContinue

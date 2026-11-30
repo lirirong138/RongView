@@ -36,18 +36,18 @@ namespace RongView
             bool verifyOnly = args != null && args.Length == 1 && args[0] == "--verify-package";
             if (verifyOnly)
             {
-                try { PackageIntegrity.Verify(AppDomain.CurrentDomain.BaseDirectory, false); }
-                catch { Environment.ExitCode = 2; }
+                try { PackageIntegrity.VerifyCurrentProcess(); }
+                catch (Exception ex) { Console.Error.WriteLine(ex.Message); Environment.ExitCode = 2; }
                 return;
             }
             RongViewDiagnostics.Initialize();
             if (UpdateBootstrap.HandlePendingRecovery()) return;
-            try { PackageIntegrity.Verify(AppDomain.CurrentDomain.BaseDirectory, false); }
+            try { PackageIntegrity.VerifyCurrentProcess(); }
             catch (Exception ex)
             {
                 Environment.ExitCode = 2;
                 RongViewDiagnostics.LogException("Package.Integrity", ex);
-                MessageBox.Show("程序文件缺失或校验失败。请重新解压完整的原始分享包后运行。\nProgram integrity check failed. Extract the complete original package again.\n\n" + ex.Message,
+                MessageBox.Show("程序文件缺失、被修改或名称不正确。请保留 RongView.exe 文件名，重新解压完整的原始分享包后运行。\n可以移动整个文件夹或修改快捷方式名称。\nProgram integrity check failed. Keep the RongView.exe filename and extract the complete original package again.\n\n" + ex.Message,
                     "荣学长看图 / RongView", MessageBoxButton.OK, MessageBoxImage.Error);
                 return;
             }
@@ -100,12 +100,12 @@ namespace RongView
             ".heifs", ".ico", ".iiq", ".j2c", ".j2k", ".jfif", ".jif", ".jng", ".jp2", ".jpe", ".jpeg", ".jpf",
             ".jpg", ".jpm", ".jpx", ".jxr", ".k25", ".kdc", ".mdc", ".mef", ".mos", ".mrw", ".nef", ".nrw",
             ".orf", ".pef", ".png", ".ptx", ".pxn", ".r3d", ".raf", ".raw", ".rw2", ".rwl", ".rwz", ".sr2",
-            ".psb", ".psd", ".srf", ".srw", ".tif", ".tiff", ".webp", ".wdp", ".x3f"
+            ".psb", ".psd", ".srf", ".srw", SvgImageDecoder.Extension, ".tif", ".tiff", ".webp", ".wdp", ".x3f"
         };
 
         private static readonly string[] CommonAssociationExtensions =
         {
-            ".jpg", ".jpeg", ".png", ".gif", ".bmp", ".psd", ".psb", ".webp", ".tif", ".tiff", ".ico", ".jfif",
+            ".jpg", ".jpeg", ".png", ".gif", ".bmp", SvgImageDecoder.Extension, ".psd", ".psb", ".webp", ".tif", ".tiff", ".ico", ".jfif",
             ".heic", ".heif", ".avif", ".jp2", ".jxr", ".wdp", ".raw", ".dng", ".cr2", ".cr3",
             ".nef", ".arw", ".orf", ".rw2", ".raf", ".pef", ".srw"
         };
@@ -136,6 +136,7 @@ namespace RongView
 
         private class ImageCacheEntry
         {
+            public int OriginalWidth, OriginalHeight;
             public BitmapSource Bitmap;
             public bool IsFullResolution;
             public long FileLength;
@@ -1081,9 +1082,6 @@ namespace RongView
             if (button != null)
             {
                 button.Style = CreateToolbarButtonStyle();
-                button.Background = Brushes.Transparent;
-                button.BorderBrush = Brushes.Transparent;
-                button.Foreground = Equals(button.Tag, "DangerToolbarButton") ? ThemeBrush("Danger") : ThemeBrush("Icon");
             }
 
             var border = root as Border;
@@ -1114,25 +1112,13 @@ namespace RongView
             }
 
             var button = root as Button;
-            if (button != null)
-            {
-                ApplyEmptyStateButtonTheme(button);
-            }
+            if (button != null) button.Style = CreateSettingsButtonStyle();
 
             var count = VisualTreeHelper.GetChildrenCount(root);
             for (var i = 0; i < count; i++)
             {
                 ApplyEmptyStateTheme(VisualTreeHelper.GetChild(root, i));
             }
-        }
-
-        private void ApplyEmptyStateButtonTheme(Button button)
-        {
-            if (button == null) return;
-            var primary = Equals(button.Tag, "EmptyPrimary");
-            button.Foreground = primary ? ThemeBrush("AccentText") : ThemeBrush("Text");
-            button.Background = primary ? ThemeBrush("Accent") : ThemeBrush("Button");
-            button.BorderBrush = primary ? ThemeBrush("Accent") : ThemeBrush("ButtonBorder");
         }
 
         private Style CreateFileListItemStyle()
@@ -1194,10 +1180,10 @@ namespace RongView
             else if (backgroundMode == "Dark") color = "#13161B";
             var checker = backgroundMode == "Grid" || backgroundMode == "CanvasGrid";
             imageMat.Background = checker ? CreateCheckerBrush() : null;
-            imageMat.Visibility = checker && bitmap != null && !imageLoading && !imageOnlyMode ? Visibility.Visible : Visibility.Collapsed;
+            imageMat.Visibility = checker && image.Source != null && !imageOnlyMode ? Visibility.Visible : Visibility.Collapsed;
             if (imageOnlyMode) return;
             var brush = backgroundMode == "Transparent" ? Brushes.Transparent :
-                backgroundMode == "CanvasGrid" && bitmap != null ? CreateCheckerBrush() : Brush(color);
+                backgroundMode == "CanvasGrid" && image.Source != null ? CreateCheckerBrush() : Brush(color);
             Background = brush; rootPanel.Background = brush; mainGrid.Background = brush;
             viewer.Background = brush; imageHost.Background = brush;
         }
@@ -1431,6 +1417,8 @@ namespace RongView
 
             var pressed = new Trigger { Property = ButtonBase.IsPressedProperty, Value = true };
             pressed.Setters.Add(new Setter(Control.BackgroundProperty, ThemeBrush("Pressed")));
+            pressed.Setters.Add(new Setter(Control.BorderBrushProperty, ThemeBrush("Focus")));
+            pressed.Setters.Add(new Setter(Control.ForegroundProperty, ThemeBrush("NavigationGlyphHover")));
             pressed.Setters.Add(new Setter(UIElement.OpacityProperty, 0.88));
             pressed.Setters.Add(new Setter(UIElement.RenderTransformProperty, new ScaleTransform(0.94, 0.94)));
             style.Triggers.Add(pressed);
@@ -1440,7 +1428,7 @@ namespace RongView
         private void UpdateImageNavigationVisibility()
         {
             if (imageNavigationOverlay == null) return;
-            var show = bitmap != null && CanBrowseImages && !fullscreen && !imageOnlyMode;
+            var show = image.Source != null && CanBrowseImages && !fullscreen && !imageOnlyMode;
             imageNavigationOverlay.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
             UpdateCommandStates();
         }
@@ -1505,7 +1493,7 @@ namespace RongView
         {
             var button = new Button
             {
-                Tag = primary ? "EmptyPrimary" : "EmptySecondary",
+                Tag = primary ? "PrimarySettingsButton" : null,
                 Content = text,
                 MinWidth = 104,
                 Height = 34,
@@ -1517,7 +1505,6 @@ namespace RongView
                 Style = CreateSettingsButtonStyle()
             };
             button.Click += handler;
-            ApplyEmptyStateButtonTheme(button);
             RememberText(button, text);
             return button;
         }
@@ -1564,6 +1551,8 @@ namespace RongView
                 }
                 panStart = point;
                 fitToWindow = false;
+                retainNavigationView = true;
+                viewChangeVersion++;
             };
             image.MouseLeftButtonUp += (sender, e) => StopPan();
             image.MouseRightButtonUp += (sender, e) => StopPan(e);
@@ -1955,10 +1944,6 @@ namespace RongView
                 Height = 32,
                 Margin = new Thickness(1, 0, 1, 0),
                 Padding = new Thickness(0),
-                Foreground = ThemeBrush("Icon"),
-                Background = Brushes.Transparent,
-                BorderBrush = Brushes.Transparent,
-                BorderThickness = new Thickness(0),
                 Cursor = Cursors.Hand
             };
             button.Style = CreateToolbarButtonStyle();
@@ -2180,46 +2165,7 @@ namespace RongView
 
         private Style CreateToolbarButtonStyle()
         {
-            var style = new Style(typeof(Button));
-            style.Setters.Add(new Setter(Control.ForegroundProperty, ThemeBrush("Icon")));
-            style.Setters.Add(new Setter(Control.BackgroundProperty, Brushes.Transparent));
-            style.Setters.Add(new Setter(Control.BorderBrushProperty, Brushes.Transparent));
-            style.Setters.Add(new Setter(Control.BorderThicknessProperty, new Thickness(0)));
-            style.Setters.Add(new Setter(Control.SnapsToDevicePixelsProperty, true));
-
-            var border = new FrameworkElementFactory(typeof(Border), "ToolbarFrame");
-            border.SetValue(Border.CornerRadiusProperty, new CornerRadius(7));
-            border.SetBinding(Border.BackgroundProperty, new Binding("Background") { RelativeSource = RelativeSource.TemplatedParent });
-            border.SetBinding(Border.BorderBrushProperty, new Binding("BorderBrush") { RelativeSource = RelativeSource.TemplatedParent });
-            border.SetBinding(Border.BorderThicknessProperty, new Binding("BorderThickness") { RelativeSource = RelativeSource.TemplatedParent });
-
-            var content = new FrameworkElementFactory(typeof(ContentPresenter));
-            content.SetValue(ContentPresenter.HorizontalAlignmentProperty, HorizontalAlignment.Center);
-            content.SetValue(ContentPresenter.VerticalAlignmentProperty, VerticalAlignment.Center);
-            content.SetBinding(ContentPresenter.MarginProperty, new Binding("Padding") { RelativeSource = RelativeSource.TemplatedParent });
-            border.AppendChild(content);
-
-            var template = new ControlTemplate(typeof(Button)) { VisualTree = border };
-            var focus = new Trigger { Property = UIElement.IsKeyboardFocusedProperty, Value = true };
-            focus.Setters.Add(new Setter(Border.BorderBrushProperty, ThemeBrush("Focus"), "ToolbarFrame"));
-            focus.Setters.Add(new Setter(Border.BorderThicknessProperty, new Thickness(1), "ToolbarFrame"));
-            template.Triggers.Add(focus);
-            style.Setters.Add(new Setter(Control.TemplateProperty, template));
-
-            var hover = new Trigger { Property = UIElement.IsMouseOverProperty, Value = true };
-            hover.Setters.Add(new Setter(Control.ForegroundProperty, ThemeBrush("IconHover")));
-            hover.Setters.Add(new Setter(Control.BackgroundProperty, ThemeBrush("Hover")));
-            style.Triggers.Add(hover);
-
-            var pressed = new Trigger { Property = ButtonBase.IsPressedProperty, Value = true };
-            pressed.Setters.Add(new Setter(Control.ForegroundProperty, ThemeBrush("IconPressed")));
-            pressed.Setters.Add(new Setter(Control.BackgroundProperty, ThemeBrush("Pressed")));
-            style.Triggers.Add(pressed);
-
-            var disabled = new Trigger { Property = UIElement.IsEnabledProperty, Value = false };
-            disabled.Setters.Add(new Setter(Control.OpacityProperty, 0.45));
-            style.Triggers.Add(disabled);
-            return style;
+            return new ViewerUiTheme(IsLightTheme()).ToolbarButtonStyle();
         }
 
         private void AddToolbarSeparator(Panel parent)
@@ -2709,6 +2655,9 @@ namespace RongView
 
             var border = new FrameworkElementFactory(typeof(Border), "Chrome");
             border.SetValue(Border.CornerRadiusProperty, new CornerRadius(7));
+            border.SetValue(FrameworkElement.MarginProperty, new Thickness(1));
+            border.SetValue(FrameworkElement.UseLayoutRoundingProperty, false);
+            border.SetValue(UIElement.SnapsToDevicePixelsProperty, false);
             border.SetBinding(Border.BackgroundProperty, new Binding("Background") { RelativeSource = RelativeSource.TemplatedParent });
             border.SetBinding(Border.BorderBrushProperty, new Binding("BorderBrush") { RelativeSource = RelativeSource.TemplatedParent });
             border.SetBinding(Border.BorderThicknessProperty, new Binding("BorderThickness") { RelativeSource = RelativeSource.TemplatedParent });
@@ -2772,11 +2721,19 @@ namespace RongView
 
             var template = new ControlTemplate(typeof(ComboBox)) { VisualTree = grid };
             var hover = new Trigger { Property = UIElement.IsMouseOverProperty, Value = true };
-            hover.Setters.Add(new Setter(Border.BorderBrushProperty, ThemeBrush("Border"), "Chrome"));
+            hover.Setters.Add(new Setter(Border.BackgroundProperty, ThemeBrush("Hover"), "Chrome"));
+            hover.Setters.Add(new Setter(Border.BorderBrushProperty, ThemeBrush("ButtonHoverBorder"), "Chrome"));
             template.Triggers.Add(hover);
+            var focus = new Trigger { Property = UIElement.IsKeyboardFocusWithinProperty, Value = true };
+            focus.Setters.Add(new Setter(Border.BorderBrushProperty, ThemeBrush("Focus"), "Chrome"));
+            template.Triggers.Add(focus);
             var open = new Trigger { Property = ComboBox.IsDropDownOpenProperty, Value = true };
-            open.Setters.Add(new Setter(Border.BorderBrushProperty, ThemeBrush("Accent"), "Chrome"));
+            open.Setters.Add(new Setter(Border.BackgroundProperty, ThemeBrush("Pressed"), "Chrome"));
+            open.Setters.Add(new Setter(Border.BorderBrushProperty, ThemeBrush("Focus"), "Chrome"));
             template.Triggers.Add(open);
+            var disabled = new Trigger { Property = UIElement.IsEnabledProperty, Value = false };
+            disabled.Setters.Add(new Setter(UIElement.OpacityProperty, 0.55));
+            template.Triggers.Add(disabled);
 
             style.Setters.Add(new Setter(Control.TemplateProperty, template));
             return style;
@@ -2833,6 +2790,8 @@ namespace RongView
             box.SetValue(FrameworkElement.HorizontalAlignmentProperty, HorizontalAlignment.Left);
             box.SetValue(FrameworkElement.VerticalAlignmentProperty, VerticalAlignment.Center);
             box.SetValue(Border.CornerRadiusProperty, new CornerRadius(4));
+            box.SetValue(FrameworkElement.UseLayoutRoundingProperty, false);
+            box.SetValue(UIElement.SnapsToDevicePixelsProperty, false);
             box.SetValue(Border.BackgroundProperty, ThemeBrush("CheckBoxSurface"));
             box.SetValue(Border.BorderBrushProperty, ThemeBrush("CheckBoxBorder"));
             box.SetValue(Border.BorderThicknessProperty, new Thickness(1));
@@ -2870,10 +2829,10 @@ namespace RongView
             hover.Setters.Add(new Setter(Border.BorderBrushProperty, ThemeBrush("CheckBoxHoverBorder"), "CheckBoxChrome"));
             template.Triggers.Add(hover);
 
-            var focused = new Trigger { Property = UIElement.IsKeyboardFocusedProperty, Value = true };
-            focused.Setters.Add(new Setter(Border.BorderBrushProperty, ThemeBrush("Focus"), "CheckBoxChrome"));
-            focused.Setters.Add(new Setter(Border.BorderThicknessProperty, new Thickness(2), "CheckBoxChrome"));
-            template.Triggers.Add(focused);
+            var pressed = new Trigger { Property = ButtonBase.IsPressedProperty, Value = true };
+            pressed.Setters.Add(new Setter(Border.BackgroundProperty, ThemeBrush("Pressed"), "CheckBoxChrome"));
+            pressed.Setters.Add(new Setter(Border.BorderBrushProperty, ThemeBrush("Focus"), "CheckBoxChrome"));
+            template.Triggers.Add(pressed);
 
             var checkedState = new Trigger { Property = ToggleButton.IsCheckedProperty, Value = true };
             checkedState.Setters.Add(new Setter(Border.BackgroundProperty, ThemeBrush("Accent"), "CheckBoxChrome"));
@@ -2894,6 +2853,10 @@ namespace RongView
             checkedPressed.Setters.Add(new Setter(Border.BackgroundProperty, ThemeBrush("AccentPressed"), "CheckBoxChrome"));
             checkedPressed.Setters.Add(new Setter(Border.BorderBrushProperty, ThemeBrush("AccentPressed"), "CheckBoxChrome"));
             template.Triggers.Add(checkedPressed);
+
+            var focused = new Trigger { Property = UIElement.IsKeyboardFocusedProperty, Value = true };
+            focused.Setters.Add(new Setter(Border.BorderBrushProperty, ThemeBrush("Focus"), "CheckBoxChrome"));
+            template.Triggers.Add(focused);
 
             var disabled = new Trigger { Property = UIElement.IsEnabledProperty, Value = false };
             disabled.Setters.Add(new Setter(UIElement.OpacityProperty, 0.45));
@@ -3577,13 +3540,15 @@ namespace RongView
             }
         }
 
-        private void AddBitmapToCache(string path, BitmapSource loaded, bool isFullResolution, FileInfo fileInfo)
+        private void AddBitmapToCache(string path, BitmapSource loaded, bool isFullResolution, FileInfo fileInfo, int originalWidth = 0, int originalHeight = 0)
         {
             if (loaded == null || string.IsNullOrEmpty(path) || fileInfo == null) return;
             lock (imageCacheLock)
             {
                 imageCache[path] = new ImageCacheEntry
                 {
+                    OriginalWidth = originalWidth > 0 ? originalWidth : loaded.PixelWidth,
+                    OriginalHeight = originalHeight > 0 ? originalHeight : loaded.PixelHeight,
                     Bitmap = loaded,
                     IsFullResolution = isFullResolution,
                     FileLength = fileInfo.Length,
@@ -3645,8 +3610,10 @@ namespace RongView
             var version = Volatile.Read(ref preloadVersion);
             var cancellation = ReplaceCancellation(ref preloadCancellation);
             var targets = new List<PreloadTarget>();
-            AddPreloadTarget(targets, RelativeBrowseIndex(1));
-            AddPreloadTarget(targets, RelativeBrowseIndex(-1));
+            // Prioritize the direction of travel, then keep one frame behind for reversals.
+            for (int offset = 1; offset <= Math.Min(4, NavigationCount - 1); offset++)
+                AddPreloadTarget(targets, RelativeBrowseIndex(browseDirection * offset));
+            AddPreloadTarget(targets, RelativeBrowseIndex(-browseDirection));
             if (targets.Count == 0) return;
 
             foreach (var target in targets)
@@ -3688,9 +3655,19 @@ namespace RongView
                 if (version != Volatile.Read(ref preloadVersion) || cancellationToken.IsCancellationRequested) return;
 
                 var fileInfo = new FileInfo(target.Path);
-                var decoded = await ImageProcessingService.DecodeResultAsync(target.Path, target.DecodeSize, cancellationToken);
+                preloadingPath = target.Path;
+                preloadingFileLength = fileInfo.Length;
+                preloadingLastWriteUtc = fileInfo.LastWriteTimeUtc;
+                var task = ImageProcessingService.DecodeResultAsync(target.Path, target.DecodeSize, cancellationToken, upscaleSvg: true);
+                preloadingTask = task;
+                ImageDecodeResult decoded;
+                try { decoded = await task; }
+                finally
+                {
+                    if (ReferenceEquals(preloadingTask, task)) { preloadingTask = null; preloadingPath = null; }
+                }
                 if (version != Volatile.Read(ref preloadVersion) || cancellationToken.IsCancellationRequested) return;
-                AddBitmapToCache(target.Path, decoded.Bitmap, decoded.IsFullResolution, fileInfo);
+                AddBitmapToCache(target.Path, decoded.Bitmap, decoded.IsFullResolution, fileInfo, decoded.OriginalWidth, decoded.OriginalHeight);
             }
             catch (OperationCanceledException)
             {
@@ -3706,7 +3683,7 @@ namespace RongView
             var dialog = new Forms.OpenFileDialog
             {
                 Title = T("OpenImageTitle"),
-                Filter = "Image files|*.jpg;*.jpeg;*.png;*.gif;*.bmp;*.psd;*.psb;*.webp;*.tif;*.tiff;*.ico;*.heic;*.heif;*.avif;*.raw;*.dng;*.cr2;*.cr3;*.nef;*.arw;*.orf;*.rw2|All files|*.*"
+                Filter = "Image files|*.jpg;*.jpeg;*.png;*.svg;*.gif;*.bmp;*.psd;*.psb;*.webp;*.tif;*.tiff;*.ico;*.heic;*.heif;*.avif;*.raw;*.dng;*.cr2;*.cr3;*.nef;*.arw;*.orf;*.rw2|All files|*.*"
             };
             if (dialog.ShowDialog() == Forms.DialogResult.OK)
             {
@@ -3744,6 +3721,12 @@ namespace RongView
         {
             StopSlideshow();
             if (string.IsNullOrWhiteSpace(folder) || !Directory.Exists(folder)) return;
+            if (!string.Equals(currentFolderPath, Path.GetFullPath(folder), StringComparison.OrdinalIgnoreCase))
+            {
+                retainNavigationView = false;
+                fitToWindow = true;
+                viewChangeVersion++;
+            }
             BeginBrowserFolder(Path.GetFullPath(folder));
             currentFolderPath = Path.GetFullPath(folder);
             watcherRetryAttempt = 0;
@@ -4031,30 +4014,33 @@ namespace RongView
         {
             if (files.Count == 0 || index < 0 || index >= files.Count) return;
             var path = files[index];
+            if (index != currentIndex)
+            {
+                if (index == RelativeBrowseIndex(1)) browseDirection = 1;
+                else if (index == RelativeBrowseIndex(-1)) browseDirection = -1;
+            }
+            // Promote the already-running next-frame decode instead of cancelling and restarting it.
+            var prefetched = preloadCancellation != null && !preloadCancellation.IsCancellationRequested &&
+                string.Equals(path, preloadingPath, StringComparison.OrdinalIgnoreCase) ? preloadingTask : null;
+            var prefetchedLength = preloadingFileLength;
+            var prefetchedWriteUtc = preloadingLastWriteUtc;
             var loadVersion = Interlocked.Increment(ref imageLoadVersion);
             StopGifPlayback();
             gifCompleted = false;
             Interlocked.Increment(ref preloadVersion);
             var cancellation = ReplaceCancellation(ref imageLoadCancellation);
-            CancelAndReplaceWithoutReturn(ref preloadCancellation);
+            if (prefetched == null) CancelAndReplaceWithoutReturn(ref preloadCancellation);
             currentIndex = index;
             imagePath = path;
             imageLoading = true;
             bitmap = null;
-            image.Source = null;
-            image.Visibility = Visibility.Collapsed;
+            // Keep only the rendered surface. All image commands still require a loaded bitmap.
+            // Do not reset its geometry until the replacement is ready in this dispatcher turn.
             emptyState.Visibility = Visibility.Collapsed;
-            imageOperationMessage.Foreground = ThemeBrush("Text");
-            imageOperationMessage.Text = UX("正在打开：", "Opening: ") + Path.GetFileName(path);
-            imageOperationMessage.Visibility = Visibility.Visible;
-            fitToWindow = true;
+            imageOperationMessage.Visibility = Visibility.Collapsed;
+            ShowDelayedImageLoading(path, loadVersion, cancellation.Token);
             bitmapIsFullResolution = false;
-            rotate.Angle = 0;
-            mirrorHorizontal = false;
-            mirror.ScaleX = 1;
-            UpdateMirrorButtonState();
-            translate.X = 0;
-            translate.Y = 0;
+            UpdateCommandStates();
             Title = GetAppDisplayName() + "  |  " + Path.GetFileName(path);
             originalPixelWidth = originalPixelHeight = 0;
             statusFileLength = 0;
@@ -4074,20 +4060,35 @@ namespace RongView
                 {
                     bitmap = cached.Bitmap;
                     bitmapIsFullResolution = cached.IsFullResolution;
+                    originalPixelWidth = cached.OriginalWidth;
+                    originalPixelHeight = cached.OriginalHeight;
                 }
                 else
                 {
-                    var decoded = await ImageProcessingService.DecodeResultAsync(path, initialDecodeSize, cancellation.Token);
+                    ImageDecodeResult decoded;
+                    if (prefetched != null && prefetchedLength == length && prefetchedWriteUtc == fileInfo.LastWriteTimeUtc &&
+                        !prefetched.IsCanceled && !prefetched.IsFaulted)
+                        decoded = await prefetched;
+                    else decoded = await ImageProcessingService.DecodeResultAsync(path, initialDecodeSize, cancellation.Token, upscaleSvg: true);
                     if (loadVersion != imageLoadVersion || cancellation.IsCancellationRequested) return;
                     bitmap = decoded.Bitmap;
                     bitmapIsFullResolution = decoded.IsFullResolution;
-                    AddBitmapToCache(path, bitmap, bitmapIsFullResolution, fileInfo);
+                    originalPixelWidth = decoded.OriginalWidth;
+                    originalPixelHeight = decoded.OriginalHeight;
+                    AddBitmapToCache(path, bitmap, bitmapIsFullResolution, fileInfo, originalPixelWidth, originalPixelHeight);
                 }
-                originalPixelWidth = bitmap.PixelWidth;
-                originalPixelHeight = bitmap.PixelHeight;
+                var horizontalOffset = viewer.HorizontalOffset;
+                var verticalOffset = viewer.VerticalOffset;
+                if (!retainNavigationView) fitToWindow = true;
+                rotate.Angle = 0;
+                mirrorHorizontal = false;
+                mirror.ScaleX = 1;
+                if (!retainNavigationView) translate.X = translate.Y = 0;
                 SetDisplayedBitmap(bitmap);
+                UpdateMirrorButtonState();
                 UpdateInfoText(path, length);
-                ApplyDefaultViewAfterImageLoaded();
+                if (retainNavigationView) RestoreNavigationView(horizontalOffset, verticalOffset);
+                else ApplyDefaultViewAfterImageLoaded();
                 RecordBrowserLocation();
                 ScheduleDeferredImageWork(path, length, loadVersion);
             }
@@ -4098,24 +4099,20 @@ namespace RongView
             }
         }
 
-        private void ScheduleDeferredImageWork(string path, long fileLength, int loadVersion)
+        private async void ScheduleDeferredImageWork(string path, long fileLength, int loadVersion)
         {
             StartGifPlayback();
-            Dispatcher.BeginInvoke(new Action(() =>
-            {
-                if (loadVersion != imageLoadVersion || !string.Equals(imagePath, path, StringComparison.OrdinalIgnoreCase)) return;
-                BeginLoadOriginalImageSize(path, fileLength);
-
-                Dispatcher.BeginInvoke(new Action(() =>
-                {
-                    if (loadVersion != imageLoadVersion || !string.Equals(imagePath, path, StringComparison.OrdinalIgnoreCase)) return;
-                    PreloadAdjacentImages();
-                }), DispatcherPriority.ContextIdle);
-            }), DispatcherPriority.ContextIdle);
+            PreloadAdjacentImages();
+            // Metadata is not needed to play a sequence; wait until navigation settles.
+            try { await Task.Delay(180, imageLoadCancellation.Token); }
+            catch (OperationCanceledException) { return; }
+            if (loadVersion != imageLoadVersion || !string.Equals(imagePath, path, StringComparison.OrdinalIgnoreCase)) return;
+            BeginLoadOriginalImageSize(path, fileLength);
         }
 
         private void ApplyDefaultViewAfterImageLoaded()
         {
+            var loadVersion = imageLoadVersion;
             if (openImageOnlyOnOpen && !imageOnlyMode)
             {
                 ToggleImageOnlyMode();
@@ -4137,7 +4134,7 @@ namespace RongView
 
             Dispatcher.BeginInvoke(new Action(() =>
             {
-                if (bitmap == null) return;
+                if (loadVersion != imageLoadVersion || bitmap == null || imageLoading || retainNavigationView) return;
                 if (imageOnlyMode)
                 {
                     FitImageOnlyWindow();
@@ -4229,7 +4226,9 @@ namespace RongView
 
         private void BeginLoadOriginalImageSize(string path, long fileLength)
         {
+            var version = imageLoadVersion;
             var extension = Path.GetExtension(path);
+            if (string.Equals(extension, SvgImageDecoder.Extension, StringComparison.OrdinalIgnoreCase)) return;
             if (string.Equals(extension, ".psd", StringComparison.OrdinalIgnoreCase) ||
                 string.Equals(extension, ".psb", StringComparison.OrdinalIgnoreCase))
             {
@@ -4279,7 +4278,7 @@ namespace RongView
 
                 Dispatcher.BeginInvoke(new Action(() =>
                 {
-                    if (!string.Equals(imagePath, path, StringComparison.OrdinalIgnoreCase)) return;
+                    if (version != imageLoadVersion || imageLoading || !string.Equals(imagePath, path, StringComparison.OrdinalIgnoreCase)) return;
                     originalPixelWidth = width;
                     originalPixelHeight = height;
                     UpdateInfoText(path, fileLength, metadataLines);
@@ -4313,6 +4312,8 @@ namespace RongView
         {
             if (bitmap == null) return;
 
+            retainNavigationView = false;
+            viewChangeVersion++;
             fitToWindow = true;
             var availableWidth = GetViewerWidth();
             var availableHeight = GetViewerHeight();
@@ -4336,7 +4337,12 @@ namespace RongView
 
         private async void ActualSize()
         {
+            if (bitmap == null) return;
+            retainNavigationView = true;
+            fitToWindow = false;
+            var revision = ++viewChangeVersion;
             if (!await EnsureFullResolutionBitmapAsync()) return;
+            if (revision != viewChangeVersion) return;
             fitToWindow = false;
             zoom = 1.0;
             translate.X = 0;
@@ -4370,8 +4376,7 @@ namespace RongView
                 var fileInfo = new FileInfo(path);
                 var loaded = await ImageProcessingService.DecodeAsync(path, 0, cancellationToken);
                 if (version != imageLoadVersion || !string.Equals(path, imagePath, StringComparison.OrdinalIgnoreCase)) return false;
-                // Keep the on-screen size stable while a preview is replaced by original pixels.
-                if (bitmap != null) zoom *= bitmap.PixelWidth / (double)loaded.PixelWidth;
+                // Layout uses original dimensions, so upgrading preview pixels never changes zoom.
                 bitmap = loaded;
                 bitmapIsFullResolution = true;
                 SetDisplayedBitmap(bitmap);
@@ -4424,6 +4429,8 @@ namespace RongView
         private void ZoomAt(double value, Point anchor)
         {
             if (bitmap == null) return;
+            retainNavigationView = true;
+            viewChangeVersion++;
             viewer.UpdateLayout();
             var local = viewer.TranslatePoint(anchor, image);
             var fraction = new Point(local.X / Math.Max(1, image.ActualWidth), local.Y / Math.Max(1, image.ActualHeight));
@@ -4523,18 +4530,21 @@ namespace RongView
 
         private double GetNaturalImageWidth()
         {
-            return bitmap == null ? 1 : Math.Max(bitmap.PixelWidth, 1);
+            return bitmap == null ? 1 : Math.Max(originalPixelWidth > 0 ? originalPixelWidth : bitmap.PixelWidth, 1);
         }
 
         private double GetNaturalImageHeight()
         {
-            return bitmap == null ? 1 : Math.Max(bitmap.PixelHeight, 1);
+            return bitmap == null ? 1 : Math.Max(originalPixelHeight > 0 ? originalPixelHeight : bitmap.PixelHeight, 1);
         }
 
         private void CenterImage()
         {
+            var version = imageLoadVersion;
+            var revision = viewChangeVersion;
             Dispatcher.BeginInvoke(new Action(() =>
             {
+                if (version != imageLoadVersion || revision != viewChangeVersion || imageLoading) return;
                 viewer.UpdateLayout();
                 viewer.ScrollToHorizontalOffset(Math.Max(0, (viewer.ExtentWidth - viewer.ViewportWidth) / 2));
                 viewer.ScrollToVerticalOffset(Math.Max(0, (viewer.ExtentHeight - viewer.ViewportHeight) / 2));
@@ -5488,8 +5498,6 @@ namespace RongView
                 var menuItem = item as MenuItem;
                 if (menuItem == null) continue;
                 menuItem.Style = CreateContextMenuItemStyle();
-                menuItem.Foreground = Equals(menuItem.Tag, "DangerMenuItem") ? ThemeBrush("Danger") : ThemeBrush("Text");
-                menuItem.Background = Brushes.Transparent;
                 if (menuItem.Items.Count > 0)
                 {
                     ApplyMenuTheme(menuItem);
@@ -5675,6 +5683,10 @@ namespace RongView
             highlighted.Setters.Add(new Setter(Border.BackgroundProperty, ThemeBrush("MenuHover"), "Chrome"));
             highlighted.Setters.Add(new Setter(Control.ForegroundProperty, ThemeBrush("IconHover")));
             template.Triggers.Add(highlighted);
+
+            var pressed = new Trigger { Property = MenuItem.IsPressedProperty, Value = true };
+            pressed.Setters.Add(new Setter(Border.BackgroundProperty, ThemeBrush("Pressed"), "Chrome"));
+            template.Triggers.Add(pressed);
 
             var submenu = new Trigger { Property = MenuItem.RoleProperty, Value = MenuItemRole.SubmenuHeader };
             submenu.Setters.Add(new Setter(UIElement.VisibilityProperty, Visibility.Visible, "SubmenuArrow"));
@@ -5905,6 +5917,9 @@ namespace RongView
         {
             if (bitmap == null) return;
 
+            retainNavigationView = false;
+            fitToWindow = true;
+            viewChangeVersion++;
             var workArea = SystemParameters.WorkArea;
             var maxWidth = Math.Max(workArea.Width - 40, 1);
             var maxHeight = Math.Max(workArea.Height - 40, 1);
@@ -6168,6 +6183,14 @@ namespace RongView
                 return;
             }
             if (modifiers != ModifierKeys.None && !(modifiers == ModifierKeys.Shift && (key == Key.R || key == Key.OemPlus))) return;
+            // A held key must not repeatedly cancel a slow frame before it can be shown.
+            // Fresh presses still supersede an outstanding request (including direction changes).
+            if (e.IsRepeat && imageLoading && (key == Key.Left || key == Key.Right || key == Key.Up || key == Key.Down ||
+                key == Key.PageUp || key == Key.PageDown || key == Key.Back || key == Key.P || key == Key.N))
+            {
+                e.Handled = true;
+                return;
+            }
             var handled = true;
             switch (key)
             {

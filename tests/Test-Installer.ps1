@@ -8,12 +8,14 @@ New-Item -ItemType Directory -Path $sandbox | Out-Null
 try {
     & (Join-Path $source 'Install-RongView.ps1') -SourceRoot $source -InstallDirectory $target -Quiet -NoLaunch -Isolated
     if (-not (Test-Path -LiteralPath (Join-Path $target 'RongView.exe'))) { throw 'Fresh install failed' }
+    if (-not (Test-Path -LiteralPath (Join-Path $target 'svg-renderer\RongView.SvgRenderer.exe'))) { throw 'SVG renderer was not installed' }
     Set-Content -LiteralPath (Join-Path $target 'my-picture.txt') -Value 'USER CONTENT'
     & (Join-Path $source 'Install-RongView.ps1') -SourceRoot $source -InstallDirectory $target -Quiet -NoLaunch -Isolated
     if ((Get-Content -LiteralPath (Join-Path $target 'my-picture.txt')) -ne 'USER CONTENT') { throw 'Upgrade removed unknown content' }
     if (@(Get-ChildItem -LiteralPath $sandbox -Directory -Filter 'app.previous-*').Count -ne 1) { throw 'Upgrade backup missing' }
     & (Join-Path $source 'Uninstall-RongView.ps1') -InstallDirectory $target -Quiet -Isolated
     if (Test-Path -LiteralPath (Join-Path $target 'RongView.exe')) { throw 'Uninstall left program' }
+    if (Test-Path -LiteralPath (Join-Path $target 'svg-renderer\RongView.SvgRenderer.exe')) { throw 'Uninstall left SVG renderer' }
     if ((Get-Content -LiteralPath (Join-Path $target 'my-picture.txt')) -ne 'USER CONTENT') { throw 'Uninstall removed user content' }
     $refused=$false
     try { & (Join-Path $source 'Install-RongView.ps1') -SourceRoot $source -InstallDirectory $target -Quiet -NoLaunch -Isolated } catch { $refused=$true }

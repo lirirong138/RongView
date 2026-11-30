@@ -24,7 +24,7 @@ namespace RongView
         private readonly TextBlock searchHint = new TextBlock(), searchCount = new TextBlock(), noSearchResults = new TextBlock(), referenceLabel = new TextBlock();
         private readonly DispatcherTimer searchTimer = new DispatcherTimer(), browseSaveTimer = new DispatcherTimer();
         private readonly GridSplitter sidebarSplitter = new GridSplitter();
-        private Button thumbnailsButton, namesButton, referenceButton, compareButton, clearReferenceButton, infoDisclosureButton;
+        private Button thumbnailsButton, namesButton, referenceButton, compareButton, clearReferenceButton, infoDisclosureButton, clearSearchButton;
         private ScrollViewer browserInfo;
         private List<BrowseItem> browseItems = new List<BrowseItem>();
         private CancellationTokenSource searchCancellation;
@@ -47,8 +47,10 @@ namespace RongView
             searchRow.Children.Add(searchBox);
             searchHint.Margin = new Thickness(9, 0, 0, 0); searchHint.VerticalAlignment = VerticalAlignment.Center; searchHint.FontSize = 12; searchHint.IsHitTestVisible = false;
             searchRow.Children.Add(searchHint);
-            var clear = new Button { Content = "×", Width = 26, Height = 30, Style = CreateToolbarButtonStyle(), ToolTip = InteractionText("清除搜索", "Clear search", "清除搜尋") };
-            Grid.SetColumn(clear, 1); searchRow.Children.Add(clear); clear.Click += (s, e) => { searchBox.Clear(); searchBox.Focus(); };
+            clearSearchButton = new Button { Content = "×", Width = 26, Height = 30, Style = CreateToolbarButtonStyle() };
+            Grid.SetColumn(clearSearchButton, 1);
+            searchRow.Children.Add(clearSearchButton);
+            clearSearchButton.Click += (s, e) => { searchBox.Clear(); searchBox.Focus(); };
             controls.Children.Add(searchRow);
             var modes = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 7, 0, 0) };
             thumbnailsButton = BrowserButton("", (s, e) => SetThumbnailMode(true));
@@ -268,7 +270,7 @@ namespace RongView
         {
             if (thumbnailsButton == null) return;
             searchBox.Style = CreateSettingsTextBoxStyle(); searchHint.Foreground = searchCount.Foreground = noSearchResults.Foreground = referenceLabel.Foreground = ThemeBrush("MutedText");
-            foreach (var button in new[] { thumbnailsButton, namesButton, referenceButton, compareButton, clearReferenceButton, infoDisclosureButton }) if (button != null) button.Style = CreateToolbarButtonStyle();
+            foreach (var button in new[] { thumbnailsButton, namesButton, referenceButton, compareButton, clearReferenceButton, infoDisclosureButton, clearSearchButton }) if (button != null) button.Style = CreateToolbarButtonStyle();
             thumbnailsButton.Background = browseState.Thumbnails ? ThemeBrush("Selection") : Brushes.Transparent;
             namesButton.Background = !browseState.Thumbnails ? ThemeBrush("Selection") : Brushes.Transparent;
             fileList.ItemTemplate = CreateBrowserItemTemplate();
@@ -278,6 +280,8 @@ namespace RongView
         {
             if (thumbnailsButton == null) return;
             searchHint.Text = InteractionText("搜索文件名 (Ctrl+F)", "Search filenames (Ctrl+F)", "搜尋檔名 (Ctrl+F)");
+            clearSearchButton.ToolTip = InteractionText("清除搜索", "Clear search", "清除搜尋");
+            System.Windows.Automation.AutomationProperties.SetName(clearSearchButton, (string)clearSearchButton.ToolTip);
             searchBox.ToolTip = InteractionText("按文件名搜索当前目录；空格分隔多个关键词", "Search filenames in this folder; separate words with spaces", "依檔名搜尋目前資料夾；空格分隔多個關鍵字");
             System.Windows.Automation.AutomationProperties.SetName(searchBox, InteractionText("搜索文件名", "Search filenames", "搜尋檔名"));
             thumbnailsButton.Content = InteractionText("缩略图", "Thumbnails", "縮圖"); namesButton.Content = InteractionText("列表", "List", "清單");
@@ -308,7 +312,7 @@ namespace RongView
             var right = !string.Equals(left, imagePath, StringComparison.OrdinalIgnoreCase) ? imagePath : candidates.FirstOrDefault(path => !string.Equals(path, left, StringComparison.OrdinalIgnoreCase));
             if (string.IsNullOrEmpty(right))
             {
-                var picker = new Forms.OpenFileDialog { Title = InteractionText("选择对比图 B", "Choose image B", "選擇比較圖 B"), InitialDirectory = currentFolderPath, Filter = "Images|*.jpg;*.jpeg;*.png;*.gif;*.bmp;*.webp;*.tif;*.tiff;*.psd;*.psb;*.heic;*.avif|All files|*.*" };
+                var picker = new Forms.OpenFileDialog { Title = InteractionText("选择对比图 B", "Choose image B", "選擇比較圖 B"), InitialDirectory = currentFolderPath, Filter = "Images|*.jpg;*.jpeg;*.png;*.svg;*.gif;*.bmp;*.webp;*.tif;*.tiff;*.psd;*.psb;*.heic;*.avif|All files|*.*" };
                 if (picker.ShowDialog() != Forms.DialogResult.OK) return; right = picker.FileName;
             }
             StopSlideshow();
